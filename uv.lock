@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 
 [[package]]
@@ -555,7 +555,7 @@ wheels = [
 
 [[package]]
 name = "mkdocs-git-revision-date-localized-plugin"
-version = "1.7.0"
+version = "1.7.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "babel" },
@@ -564,9 +564,9 @@ dependencies = [
     { name = "packaging" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2c/40/4c4be137c1365f1f158c92a8a6d78f54590c4764409928f9ce93b32a556b/mkdocs_git_revision_date_localized_plugin-1.7.0.tar.gz", hash = "sha256:5ab222ea025342c797d9323c13ab1d65c80e20f7e9fcaaff156356e520879ff0", size = 84647, upload-time = "2026-11-09T11:06:02.933Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e0/70/71a1ac13164a1b5c45322c28f0af32fe0682fbc556e10b5386e60dc675f3/mkdocs_git_revision_date_localized_plugin-1.7.3.tar.gz", hash = "sha256:732ebc3aa56873cd7f02a4ea847fcbab37bcae2e7f11aed0f2a8aac6906e06ac", size = 85193, upload-time = "2026-11-30T15:23:59.078Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/46/4d/2a3c1dfc1b9c47a5d24d37e6b58dcdc7f55238d1ea2e1b80e9a88e5f9529/mkdocs_git_revision_date_localized_plugin-1.7.0-py3-none-any.whl", hash = "sha256:b6ac037275056dec3ab4227c51e6fde443299defebf13da852c877206f4f8625", size = 31813, upload-time = "2026-11-09T11:06:01.611Z" },
+    { url = "https://files.pythonhosted.org/packages/71/5e/065ce20d217e6c1f03daae7050cc167dbda1d3a4929502b86ac99398316b/mkdocs_git_revision_date_localized_plugin-1.7.3-py3-none-any.whl", hash = "sha256:fcbdf32167458c3fc8983fc8fb41f06d87cb1975bd6cca9f8c203e3ae382e769", size = 31913, upload-time = "2026-11-30T15:23:58.103Z" },
 ]
 
 [[package]]
