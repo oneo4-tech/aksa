@@ -21,6 +21,10 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
   hours N --stage STAGE --hours H [--date YYYY-MM-DD]
                       log the owner's hours on a stage (a dated "YouTube: hours" comment)
                       and rebuild the body's Hours table, one running total per stage
+  tracker N --issue M | --declined
+                      record the video's feedback tracker, factory issue M collecting the
+                      owner's review feedback, or the owner's no, in the body's Feedback
+                      tracker section; status reports it as M, "declined", or null
   summary --channel CHANNEL --week YYYY-Www
                       JSON for an ISO week: each video of the channel (open or closed) with
                       hours logged that week, the long-form and Shorts counts, the total, and
@@ -34,11 +38,12 @@ YouTube: comments for each state change. Labels, stages, and gates are in
 config/content.yaml. A video moves only to the next stage, and leaves a gate's
 stage only after that gate's approval: gate 1 the idea and angle, gate 2 the
 researched script and demo plan, gate 3 the final video. The Hours section is
-written only by this script.
+written only by this script, like the Feedback tracker section.
 
 Exit codes: 0 done, 1 GitHub, config, or file error, 2 bad input or an invalid
 channel, 3 refused (a move the stages or gates do not allow, gate 2 with a claim
-not found, or a Short's link to anything but a long-form video of its channel).
+not found, a Short's link to anything but a long-form video of its channel, or a
+tracker that is not a factory issue).
 """
 
 import argparse
@@ -72,6 +77,9 @@ FILED = re.compile(r"YouTube: filed for channel `([a-z0-9-]+)`")
 PARENT = re.compile(r"^Cut from long-form #(\d+)\.$", re.MULTILINE)
 RELATED = re.compile(r"^Related long-form: #(\d+)\.$", re.MULTILINE)
 HOURS = re.compile(r"YouTube: hours `([a-z-]+)` \+(\d+(?:\.\d+)?) on (\d{4}-\d{2}-\d{2})\.")
+TRACKER = "Feedback tracker"
+TRACKED = re.compile(r"Owner feedback tracked in #(\d+)\.")
+DECLINED = "Declined by the owner."
 WEEK = re.compile(r"(\d{4})-W(\d{2})")
 
 
@@ -268,6 +276,8 @@ def video_status(issue: dict, config: Config) -> dict:
     gate = next((g for g, s in config.gates.items() if s == stage and g not in approved), None)
     parent = PARENT.search(issue["body"])
     link = parent or RELATED.search(issue["body"])
+    answer = youtube_channel.style_sections(issue["body"]).get(TRACKER, "")
+    tracked = TRACKED.fullmatch(answer)
     return {
         "number": issue["number"],
         "title": issue["title"],
@@ -281,6 +291,7 @@ def video_status(issue: dict, config: Config) -> dict:
         "waiting": OWNER in issue["labels"],
         "long_form": int(link[1]) if link else None,
         "parent": int(parent[1]) if parent else None,
+        "tracker": int(tracked[1]) if tracked else "declined" if answer == DECLINED else None,
         "folder": f"videos/{issue['number']}",
     }
 
@@ -363,6 +374,18 @@ def cmd_hours(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) 
     except GitHubError as error:
         raise GitHubError(f"hours logged, but the Hours table failed; the next entry rebuilds it: {error}") from error
     print(f"#{args.number}: {number(hours)} h at {args.stage} on {day}")
+    return 0
+
+
+def cmd_tracker(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) -> int:
+    issue = gh.issue(args.number)
+    require_video(issue)
+    if args.issue is not None and "kind:factory" not in gh.issue(args.issue)["labels"]:
+        raise Refused(f"#{args.issue} is not a factory issue; file the tracker with factory_issue.py intake")
+    sections = youtube_channel.style_sections(issue["body"])
+    sections[TRACKER] = DECLINED if args.declined else f"Owner feedback tracked in #{args.issue}."
+    gh.edit(args.number, body=render_body(sections))
+    print(f"#{args.number}: feedback tracker {'declined' if args.declined else f'#{args.issue}'}")
     return 0
 
 
@@ -501,6 +524,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--hours", required=True, help="hours spent, a number above 0, such as 1.5")
     p.add_argument("--date", help="the day the hours were spent, YYYY-MM-DD; default today")
 
+    p = commands.add_parser("tracker", help="record the video's feedback tracker issue, or the owner's no")
+    p.add_argument("number", type=int)
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--issue", type=int, help="the factory issue collecting the video's owner feedback")
+    group.add_argument("--declined", action="store_true", help="the owner chose no tracker")
+
     p = commands.add_parser("summary", help="JSON of a channel's owner hours in an ISO week, against its budget")
     p.add_argument("--channel", required=True)
     p.add_argument("--week", required=True, help="ISO week, such as 2026-W44")
@@ -516,6 +545,7 @@ COMMANDS = {
     "stage": cmd_stage,
     "gate": cmd_gate,
     "hours": cmd_hours,
+    "tracker": cmd_tracker,
     "summary": cmd_summary,
     "status": cmd_status,
 }

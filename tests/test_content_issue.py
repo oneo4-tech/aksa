@@ -302,6 +302,7 @@ def test_status_resumes_a_video_at_its_stage(gh, tmp_path, capsys, channel):
         "waiting": True,
         "long_form": 3,
         "parent": 3,
+        "tracker": None,
         "folder": "videos/4",
     }
 
@@ -475,3 +476,46 @@ def test_summary_verdict_names_both_a_short_cadence_and_hours_over_the_budget(gh
 @pytest.mark.parametrize("week", ["2026-44", "2026-W54", "W44"])
 def test_summary_rejects_a_week_that_is_not_an_iso_week(gh, tmp_path, channel, week):
     assert run(gh, tmp_path, "summary", "--channel", "example", "--week", week) == 2
+
+
+# feedback tracker
+
+
+HOURS_BODY = (
+    "## Brief\n\n> An idea.\n\n## Hours\n\n| Stage | Hours | Last logged |\n|---|---|---|\n| idea | 1 | 2026-10-26 |\n"
+)
+
+
+def test_tracker_records_the_factory_issue_in_the_body_and_keeps_other_sections(gh, tmp_path, capsys):
+    video(gh, 92, stage="review", body=HOURS_BODY)
+    gh.add(93, labels=["kind:factory", "stage:triage"])
+    assert run(gh, tmp_path, "tracker", "92", "--issue", "93") == 0
+    assert gh.issues[92]["body"] == HOURS_BODY + "\n## Feedback tracker\n\nOwner feedback tracked in #93.\n"
+    capsys.readouterr()
+    assert status(gh, tmp_path, capsys, "92")["tracker"] == 93
+
+
+def test_tracker_records_the_owners_no_and_replaces_an_earlier_answer(gh, tmp_path, capsys):
+    video(gh, 5, body="## Brief\n\n> An idea.\n\n## Feedback tracker\n\nOwner feedback tracked in #93.\n")
+    assert run(gh, tmp_path, "tracker", "5", "--declined") == 0
+    assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n\n## Feedback tracker\n\nDeclined by the owner.\n"
+    capsys.readouterr()
+    assert status(gh, tmp_path, capsys, "5")["tracker"] == "declined"
+
+
+def test_status_reports_no_tracker_when_the_owner_was_never_asked(gh, tmp_path, capsys):
+    video(gh, 5)
+    assert status(gh, tmp_path, capsys, "5")["tracker"] is None
+
+
+@pytest.mark.parametrize("labels", [["kind:youtube", LABEL], []])
+def test_tracker_refuses_an_issue_that_is_not_a_factory_issue(gh, tmp_path, labels):
+    video(gh, 5)
+    gh.add(6, labels=labels)
+    assert run(gh, tmp_path, "tracker", "5", "--issue", "6") == 3
+    assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n"
+
+
+def test_tracker_refuses_an_issue_that_is_not_a_video(gh, tmp_path):
+    gh.add(5, labels=["kind:factory", "stage:build"])
+    assert run(gh, tmp_path, "tracker", "5", "--declined") == 3

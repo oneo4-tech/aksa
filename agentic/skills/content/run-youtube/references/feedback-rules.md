@@ -52,5 +52,5 @@ Enforced by: **check**, a script refuses the output (exit 3 or 2) and a test cov
 ## Adding a row
 
 - Every owner review comment on a video is a common rule, unless the owner says it holds for that video only (row 38, D-049), and becomes a row: the feedback, the rule, the step, and how it is enforced.
-- The producer files the row and the component change it needs in the retrospective (workflow step 8) as a work request; this file and the components change only through the factory (D-038).
+- Rows arrive through the video's feedback tracker when one exists: the producer appends each comment to it as it is given (workflow step 6), and the tracker's factory run adds the rows and component changes. Without a tracker, the producer files the row and the component change it needs in the retrospective (workflow step 8) as a work request; this file and the components change only through the factory (D-038).
 - A rule replaced by a later review keeps its row, naming the newer rule, as rows 15 and 26 do.
