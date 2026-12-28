@@ -25,15 +25,20 @@ render/alignment.md, the alignment report for gate 3: per drawn scene, each on-s
 action) with its text, cue, heard (when its own words start), lag (cue minus heard), and the
 words said from its cue to one second after, in cue order; elements entering with the scene, not
 at words (a code view typing in or shown whole, a repo or kit card, a split's hook, a cold open's
-split panels, a link whose word is unheard), are listed as frame. A terminal scene played from a
-recording is listed as recording, timed by its tape.
+split panels, a link whose word is unheard), are listed as frame. Each drawn scene ends with its still
+line: its longest still gap (the longest time with no entrance, between consecutive cues and from the last to
+the scene's end, from its first entrance) and where it starts, flagged over STILL_MAX seconds (#93 item 10);
+render never refuses a still gap. A terminal scene played from a recording is listed as recording, timed by its
+tape.
 
-Scene kinds and their fields (marks, link_at, takeaways_at, a kit file's at optional; lines counted from 1):
+Scene kinds and their fields (lines, marks, link_at, takeaways_at, a kit file's at optional; lines counted from 1):
 
   title, points, terminal  visual: title words, point lines, or terminal lines
-  code     code: a demo file; marks: [{"line": 7, "note": "patches the unit", "at": "patch"}]
-  split    left, right: {"code": "demo/checkout.py", "label": "The code", "marks": [...]}, marks
-           inside their side; hook (optional, 2 to 8 words): "This test has never failed"
+  code     code: a demo file; lines: [20, 29], the file's lines shown (first and last, inclusive; absent, all),
+           numbered as in the file; marks: [{"line": 7, "note": "patches the unit", "at": "patch"}], file line
+           numbers inside lines
+  split    left, right: {"code": "demo/checkout.py", "label": "The code", "lines": [...], "marks": [...]}, lines
+           and marks inside their side; hook (optional, 2 to 8 words): "This test has never failed"
   compare  left, right: {"heading": "Checking", "items": ["...", "`assert x == 1`"]}
   kit      "Take it to your agent" on the repo scene's GitHub card: repo: "oneo4-tech/testlab-demos";
            path: "38-ai-test-mutation/ai-kit"; files: [{"path": "AGENTS.md", "use": "Paste into your
@@ -51,12 +56,16 @@ Scene kinds and their fields (marks, link_at, takeaways_at, a kit file's at opti
 Timing: whisper-cli (-ml 1 -sow -ojf, the base.en model as narrate-video uses) gives each
 narration word its start time. A scene lasts LEAD + its narration + TAIL, rounded up to
 whole frames. Every on-screen element enters at its own words, never before. A word names a key or code
-name when equal to it or sharing its first STEM letters, a numeral by its words ("90" as ninety). A scene's
+name when equal to it, differing only by a possessive ('s) or a plural s or es (at 4 letters or more: "agent's" and
+"skills" name agent and skill), or sharing its first STEM letters, a numeral by its words ("90" as ninety). A scene's
 heading appears at the first word heard in its own narration naming its leading key word (3 letters or more,
-not STOP words), else another of its key words ("Bug one: it mocks the coupon logic" at "bug"). Each on-screen
+not STOP words), else another of its key words ("Bug one: it mocks the coupon logic" at "bug"); in a scene after
+the first, a heading so heard later than BLANK_MAX shows instead at the first heard word of the narration's first
+sentence that is a bridge cue of it (BRIDGE, the first words of write-video-script's TRANSITIONS cues: "Now that we
+have seen..." at "now"), when earlier, its heard time that word's. Each on-screen
 item (a title word, a point, a terminal line, a split panel by its label, a compare item, an intro's roles,
-activity, and stake, a kit takeaway) appears at the start of its leading key word (matched whole) heard after
-the previous item's in its list, else at the first of its other key words heard after it ("Developers", not
+activity, and stake, a kit takeaway) appears at the start of its leading key word (matched whole, or as its
+possessive or plural) heard after the previous item's in its list, else at the first of its other key words heard after it ("Developers", not
 "let" in an earlier question). A compare's two column headings enter together, at the later of their cues, and
 each column's items after them, so the sides alternate as narrated. A kit (kit_cues) lights each file, in order,
 at the first heard word naming its at (without one, its path's key words) after the previous file's, wipes in
@@ -94,10 +103,10 @@ the current file with its use in a callout beside it (below the card on a Short)
 takeaways beside (below) the card. A cta draws flat icons of its own (a thumb up, a share arrow, a bell, and a subscribe pill in
 the palette's deep red, syntax, with "Subscribe" in warm white; no YouTube logo), in a row (two by two on a
 Short), each entering at its cue, then doing one short move: a press, one pulse, or one bell swing. A repo card
-enters at the lead, lists each
-file at the first heard word naming its path's leading key word the file before lacks, else another of them,
-and wipes in https://github.com/<repo>/tree/main/<path> at link_at (default LINK_AT; unheard: after the
-files). `backticked` text in compare items and kit takeaways shows as code.
+enters at the lead, lists each file at the first heard word naming its path's leading key word the file before
+lacks, else another of them, else at the file before's word when that names one of its key words ("two scripts"
+lists both scripts/ files), and wipes in https://github.com/<repo>/tree/main/<path> at link_at (default LINK_AT;
+unheard: after the files). `backticked` text in compare items and kit takeaways shows as code.
 
 Picture: references/<kind>.html, one template per scene kind, with references/scene.css and
 references/scene.js, the neon-terminal theme coloured from channel.yaml palette. Every drawn
@@ -134,13 +143,15 @@ visual.
 Needs Google Chrome, ffmpeg, ffprobe, whisper-cli with its model, and the fonts (README, Setup).
 
 Exit codes: 0 every scene rendered, 1 a tool or file error, 2 bad input (an invalid script
-or channel (youtube_channel.load refuses a missing background image or an invalid opacity or fit), a missing narration or demo file, a terminal clip longer than its scene, an item or heading whose
+or channel (youtube_channel.load refuses a missing background image or an invalid opacity or fit), a missing narration or demo file, a line range past its file's end or a mark outside the
+range or file, a terminal clip longer than its scene, an item or heading whose
 words are never heard, a scene with nothing to show within BLANK_MAX seconds, or an element cued before its
 own words are heard, or a layout with text over text or code).
 """
 
 import argparse
 import base64
+import itertools
 import json
 import math
 import os
@@ -198,6 +209,8 @@ FOCUS_HOLD = 1.2  # a code focus stays at least this long before it moves
 HOOK_MAX = 3.0  # a split's hook leaves by this many seconds into the clip (split_hook)
 HOOK_WORDS = (2, 8)  # and has this many words, fewest and most
 BLANK_MAX = 1.0  # something besides the background shows within this many seconds of a scene's start (filled)
+# #93 item 10, the owner: "no static screen for more than a couple of seconds"; alignment flags a longer still gap.
+STILL_MAX = 3.0
 STEM = 5  # a heard word names a code name sharing its first STEM letters: "rounded" names round
 JPEG_QUALITY = 92
 # Software raster: GPU raster gave slightly different pixels run to run; sRGB keeps palette colours exact.
@@ -214,6 +227,14 @@ WORD = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
 ELEMENT_KINDS = {"roles": "role", "files": "file", "takeaways": "takeaway", "actions": "action", "left": "panel",
                  "right": "panel"}  # fmt: skip
 ITEM_KINDS = {"title": "word", "points": "point", "terminal": "line"}
+# A scene after the first may open on a bridge cue: these are the first words of check_script.py's TRANSITIONS cues
+# (write-video-script); keep the two lists in step (tests/test_render.py checks).
+BRIDGE = {"now", "next", "so", "but", "here", "with", "let", "let's", "we", "first", "then", "finally", "one", "before",
+          "after", "also", "because", "instead", "again"}  # fmt: skip
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+MARKUP = re.compile(r"//|\.\.\.|…")  # write-video-script's pause and hesitation markup, not sentence ends
+POSSESSIVE = re.compile(r"['\u2019]s$")
+PLURAL_ES = re.compile(r"(?:[sxz]|ch|sh)es$")
 STOP = {"the", "and", "for", "with", "that", "this", "are", "was", "you", "not", "but", "its", "has"}
 # Names too common in code to point at one line; a spoken "assert" still focuses its line.
 CODE_WORDS = {"return", "import", "from", "with", "self", "none", "true", "false", "lambda", "yield"}
@@ -285,8 +306,9 @@ def _cues(items, words, position=0, start=LEAD, distinct=False) -> tuple[list[di
         keys = _keys(item)
         keys, before = (keys - before if distinct and keys - before else keys), keys
         first = next((w for w in WORD.findall(item.lower()) if w in keys), None)
-        hit = next((j for j in range(position, len(words)) if words[j]["word"] == first), None)
-        hit = next((j for j in range(position, len(words)) if words[j]["word"] in keys), None) if hit is None else hit
+        hit = next((j for j in range(position, len(words)) if _same(words[j]["word"], first)), None)
+        if hit is None:
+            hit = next((j for j in range(position, len(words)) if any(_same(words[j]["word"], k) for k in keys)), None)
         if hit is None:
             raise Unheard(item)
         position = hit + 1
@@ -367,14 +389,17 @@ def _card(scene: dict, link: dict) -> dict:
 
 def repo_cues(scene: dict, words: list[dict]) -> dict:
     """A repo card: the card at the lead, each file at the first heard word after the previous file's naming its
-    path's leading key word the file before lacks, else another of them (a name by its first STEM letters), refused
+    path's leading key word the file before lacks, else another of them (a name by its first STEM letters), else at
+    the previous file's word when that names one of its key words ("two scripts" lists both scripts/ files), refused
     (Unheard) when none is; the link https://github.com/<repo>/tree/main/<path> at its link_at word (default
     LINK_AT), else after the files."""
     shown, position, before = [], 0, set()
     for name in scene["files"]:
-        keys = _named(name)
-        keys, before = ([k for k in keys if k not in before] or keys), set(keys)
+        named = _named(name)
+        keys, before = ([k for k in named if k not in before] or named), set(named)
         hit = _hit(words, position, keys)
+        if hit is None and position and _heard(words[position - 1], named):
+            hit = position - 1
         if hit is None:
             raise Unheard(name)
         heard = round(LEAD + words[hit]["start"], 3)
@@ -385,8 +410,25 @@ def repo_cues(scene: dict, words: list[dict]) -> dict:
     return _card(scene, link) | {"files": shown}
 
 
+def _forms(word: str) -> set[str]:
+    """word and its possible singulars: without a possessive 's, then, at 4 letters or more, without a plural s (not
+    ss) and, after s, x, z, ch, or sh, without es: agent's and skills as agent and skill, cases as case."""
+    word = POSSESSIVE.sub("", word)
+    forms = {word}
+    if len(word) >= 4 and word.endswith("s") and not word.endswith("ss"):
+        forms.add(word[:-1])
+    if len(word) >= 4 and PLURAL_ES.search(word):
+        forms.add(word[:-2])
+    return forms
+
+
+def _same(heard: str, name: str | None) -> bool:
+    """Whether a heard word is name, or differs from it only by a possessive or plural (_forms)."""
+    return name is not None and (heard == name or bool(_forms(heard) & _forms(name)))
+
+
 def _names(heard: str, name: str) -> bool:
-    return heard == name or len(heard) >= STEM and heard[:STEM] == name[:STEM]
+    return _same(heard, name) or len(heard) >= STEM and heard[:STEM] == name[:STEM]
 
 
 def _heard(word: dict, names) -> bool:
@@ -409,14 +451,24 @@ def _hit(words: list[dict], position: int, names: list[str]) -> int | None:
     return None
 
 
-def heading_time(heading: str, words: list[dict]) -> float:
+def heading_time(heading: str, words: list[dict], opening: list[str] = ()) -> float:
     """When the heading appears: at its leading key word heard in its scene, else at the first of its other key
     words (a numeral by its words, a name by its first STEM letters), so it never shows before the narration names
-    one; refused (Unheard) when none is heard."""
+    one; refused (Unheard) when none is heard. Given opening, the words of a later scene's first sentence, a heading
+    heard later than BLANK_MAX shows instead at the first heard word of that sentence that is a BRIDGE word of it,
+    when earlier."""
     hit = _hit(words, 0, _named(heading))
     if hit is None:
         raise Unheard(heading)
+    if LEAD + words[hit]["start"] > BLANK_MAX:
+        bridges = BRIDGE.intersection(opening)
+        hit = next((j for j in range(min(len(opening), hit)) if words[j]["word"] in bridges), hit)
     return round(LEAD + words[hit]["start"], 3)
+
+
+def opening(say: str) -> list[str]:
+    """The words of the narration's first sentence, its pause and hesitation markup aside."""
+    return narrate.spoken_split(SENTENCE_END.split(MARKUP.sub(" ", say).strip())[0])
 
 
 def focus_cues(lines: list[str], words: list[dict]) -> list[dict]:
@@ -481,6 +533,7 @@ def palette(config: dict) -> dict:
 def scene_cues(scene: dict, index: int, words: list[dict], narration: float, size, config: dict, code: str | None):
     """Everything the scene's template needs to build its animations, as JSON-ready data."""
     frames = scene_frames(narration)
+    bridge = opening(scene.get("say", "")) if index > 1 else []  # the cold open has no scene to bridge from
     cues = {
         "kind": scene["kind"],
         "scene": index,
@@ -492,7 +545,8 @@ def scene_cues(scene: dict, index: int, words: list[dict], narration: float, siz
         "narration": narration,
         "fade": FADE,
         "brand": config["name"],
-        "heading": {"text": scene["heading"]} | dict.fromkeys(["at", "heard"], heading_time(scene["heading"], words)),
+        "heading": {"text": scene["heading"]}
+        | dict.fromkeys(["at", "heard"], heading_time(scene["heading"], words, bridge)),
         "palette": palette(config),
         "motion": MOTION,
         "floor": round(size[1] * (1 - CAPTION_TOP)) + FLOOR_GAP if size[1] > size[0] else FLOOR,
@@ -533,14 +587,14 @@ def scene_cues(scene: dict, index: int, words: list[dict], narration: float, siz
         for side, enter in zip(SIDES, enters):
             spec = scene[side]
             view = code_view(spec["code"], code[side], spec.get("marks") or [], words, narration,
-                             rows=SPLIT_ROWS[tuple(size)], typed=False, scene=index)  # fmt: skip
+                             rows=SPLIT_ROWS[tuple(size)], typed=False, scene=index, span=spec.get("lines"))  # fmt: skip
             panel = {} if enter is None else {"at": max(enter["at"], hook), "heard": enter["heard"]}
             view["focus"] = [cue | {"at": max(cue["at"], panel.get("at", 0), hook)} for cue in view["focus"]]
             cues[side] = {"label": spec["label"]} | view | panel
         return cues
     if scene["kind"] == "code":
         return cues | code_view(scene["code"], code, scene.get("marks"), words, narration, rows=ROWS[tuple(size)],
-                                typed=index != 1, scene=index)  # fmt: skip
+                                typed=index != 1, scene=index, span=scene.get("lines"))  # fmt: skip
     return cues | {"items": cue_times(items(scene), words)}
 
 
@@ -552,21 +606,29 @@ def split_hook(scene: dict, words: list[dict]) -> float:
     return round(min(end, HOOK_MAX), 3)
 
 
-def code_view(name, code, marks, words, narration, rows, typed, scene) -> dict:
-    """A code view's cues: the file's lines, how long typing takes (0: whole from the first frame), the rows in
-    view, and each focus with the view's top line; marks, when given (a list, even empty), replace the
-    word-driven focus."""
+def code_view(name, code, marks, words, narration, rows, typed, scene, span=None) -> dict:
+    """A code view's cues: the file's lines (only span's, [first, last] counted from 1, when given) with the first
+    one's number, how long typing takes (0: whole from the first frame), the rows in view, and each focus with the
+    view's top line; marks, when given (a list, even empty), replace the word-driven focus."""
     lines = code.expandtabs(4).rstrip("\n").splitlines()
-    typing = min(sum(len(line) for line in lines) * TYPE_PER_CHAR, narration * TYPE_SHARE, TYPE_MAX) if typed else 0
-    typing = round(typing, 3)
+    first, last = span or (1, len(lines))
+    if last > len(lines):
+        raise BadInput(f"scene {scene}: lines: {first} to {last} is past the end of {name} ({len(lines)} lines)")
     if past := [m["line"] for m in marks or [] if m["line"] > len(lines)]:
         raise BadInput(f"scene {scene}: marks: line {past[0]} is past the end of {name} ({len(lines)} lines)")
+    if outside := [m["line"] for m in marks or [] if not first <= m["line"] <= last]:
+        raise BadInput(f"scene {scene}: marks: line {outside[0]} is outside lines {first} to {last}")
+    lines = lines[first - 1 : last]
+    marks = None if marks is None else [m | {"line": m["line"] - first + 1} for m in marks]
+    typing = min(sum(len(line) for line in lines) * TYPE_PER_CHAR, narration * TYPE_SHARE, TYPE_MAX) if typed else 0
+    typing = round(typing, 3)
     focus = focus_cues(lines, words) if marks is None else mark_cues(marks, words)
     # No band, arrow, or note before the code is whole: typing ends at LEAD + typing.
     focus = [cue | {"at": round(max(cue["at"], LEAD + typing), 3)} for cue in focus]
     tops = scroll_tops(len(lines), focus, rows)
     return {
         "file": name,
+        "first": first,
         "lines": lines,
         "typing": typing,
         "rows": rows,
@@ -618,11 +680,13 @@ def _cell(text: str) -> str:
 
 def alignment(script: dict, scenes: list[dict], heard: list[list[dict]]) -> str:
     """The alignment report, Markdown: per scene, each element's kind, text, cue, heard time, lag, and the words said
-    from its cue to one second after, in cue order; a terminal scene played from a recording is named only."""
+    from its cue to one second after, in cue order, then its still line (still); a terminal scene played from a
+    recording is named only."""
     lines = ["# Narration alignment", "",
              "Each on-screen element's cue against the narration, in seconds from its clip's start: heard is when its",
              "own words start, lag the cue after that, words what the narrator says from the cue to a second after.",
-             "A frame element enters with the scene, not at words."]  # fmt: skip
+             "A frame element enters with the scene, not at words. Still is the scene's longest time with no",
+             f"entrance, from its first to the scene's end, flagged over STILL_MAX {STILL_MAX:g} s."]  # fmt: skip
     for spec, scene, words in zip(script["scenes"], scenes, heard):
         title = f'## Scene {scene["scene"]}: {scene["kind"]} "{_cell(spec["heading"])}"'
         if scene["source"] == "demo":
@@ -645,7 +709,18 @@ def alignment(script: dict, scenes: list[dict], heard: list[list[dict]]) -> str:
             spoken = " ".join(w["word"] for w in words if at <= round(LEAD + w["start"], 3) <= at + 1)
             timing = "- | -" if said is None else f"{said:.2f} | {at - said:.2f}"
             lines.append(f"| {kind} | {_cell(text)} | {at:.2f} | {timing} | {spoken} |")
+        lines += ["", still(sorted(row[0] for row in rows), scene["seconds"])]
     return "\n".join(lines) + "\n"
+
+
+def still(times: list[float], end: float) -> str:
+    """A drawn scene's longest still gap, the longest time with no entrance from its first entrance to its end, and
+    where it starts; flagged over STILL_MAX, never refused."""
+    gap, start = max((b - a, a) for a, b in itertools.pairwise([*times, end]))
+    flag = (
+        f", over STILL_MAX {STILL_MAX:g} s: no still screen over a couple of seconds (#93)" if gap > STILL_MAX else ""
+    )
+    return f"still: {gap:.2f} s from {start:.2f} s{flag}"
 
 
 def staggered(cues: dict) -> dict:
@@ -907,7 +982,7 @@ def script_problems(script) -> list[str]:
             if not _text(scene.get(field)):
                 problems.append(f"scene {index}: {field}: must be a non-empty string")
         if scene["kind"] == "code":
-            problems += [f"scene {index}: {p}" for p in mark_problems(scene)]
+            problems += [f"scene {index}: {p}" for p in range_problems(scene) + mark_problems(scene)]
         if scene["kind"] == "split":
             problems += [f"scene {index}: {p}" for p in split_problems(scene)]
             hook = scene.get("hook")
@@ -965,7 +1040,7 @@ def split_problems(scene: dict) -> list[str]:
             problems.append(f"{side}: must be an object of code, label, and optional marks")
             continue
         problems += [f"{side}: {f}: must be a non-empty string" for f in ["code", "label"] if not _text(spec.get(f))]
-        problems += [f"{side}: {p}" for p in mark_problems(spec)]
+        problems += [f"{side}: {p}" for p in range_problems(spec) + mark_problems(spec)]
     return problems
 
 
@@ -989,6 +1064,19 @@ def _texts(value) -> bool:
 
 def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def range_problems(holder: dict) -> list[str]:
+    """What is wrong with the optional line range of a code scene or split side: [first, last], from 1."""
+    span = holder.get("lines", [1, 1])
+    if (
+        isinstance(span, list)
+        and len(span) == 2
+        and all(type(n) is int and n >= 1 for n in span)
+        and span[0] <= span[1]
+    ):
+        return []
+    return ["lines: must be [first, last], line numbers from 1 with first <= last"]
 
 
 def mark_problems(holder: dict, where: str = "marks") -> list[str]:

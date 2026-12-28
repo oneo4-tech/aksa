@@ -82,8 +82,8 @@ function colour(text, parent) {
 // earlier chip, or connector under it), on its row or the nearest row above or below, joined by one straight
 // horizontal or vertical connector to an arrowhead on the marked row after its last character; with no free
 // space the chip goes at the view's right and window.layout.problems names the line. Earlier marks stay, dimmed.
-// Each line is a code box, and each chip with its connector and arrowhead one mark, for layout.boxes.
-// A cue without a note gets an arrow pointing at the line's end. The font is fitted to
+// Lines are numbered as in the file, from view.first. Each line is a code box, and each chip with its
+// connector and arrowhead one mark, for layout.boxes. A cue without a note gets an arrow pointing at the line's end. The font is fitted to
 // the longest line, the arrow, and view.rows lines, at most maxSize design pixels.
 function codeView(panel, view, start, maxSize = 30) {
   const box = panel.querySelector('.code'), bar = panel.querySelector('.bar'), lines = view.lines;
@@ -102,9 +102,9 @@ function codeView(panel, view, start, maxSize = 30) {
   let t = start;
   const rows = lines.map((text, i) => {
     const row = make('span', 'line', undefined, scroll);
-    boxed(row, 'code', `code line ${i + 1} of ${view.file}`);
+    boxed(row, 'code', `code line ${i + view.first} of ${view.file}`);
     Object.assign(row.style, { left: inset + 'px', top: i * lh + 'px', height: lh + 'px', lineHeight: lh + 'px' });
-    make('span', 'ln', String(i + 1), row);
+    make('span', 'ln', String(i + view.first), row);
     colour(text, row);
     const share = view.typing * (text.length + 1) / total;
     if (!view.typing) row.style.width = (text.length + 5) + 'ch';
@@ -146,7 +146,7 @@ function codeView(panel, view, start, maxSize = 30) {
   // No free spot: the chip at the view's right on its row, reported as a layout problem render.py refuses.
   function fallback(cue, w, h, far) {
     const y = cue.line * lh + lh / 2, x = chars(cue.line) + gap, t = place(cue.line, cue, h);
-    window.layout.problems.push({ at: cue.at, text: `mark on line ${cue.line + 1}: no free space for its note; shorten the line or the note (write-video-script)` });
+    window.layout.problems.push({ at: cue.at, text: `mark on line ${cue.line + view.first}: no free space for its note; shorten the line or the note (write-video-script)` });
     return { from: 'side', box: { l: far, t, r: far + w, b: t + h }, tip: { x, y }, link: { l: x, t: y - wing, r: far, b: y + wing } };
   }
   view.focus.forEach((cue, k) => {
@@ -164,7 +164,7 @@ function codeView(panel, view, start, maxSize = 30) {
     if (!cue.note) {
       const path = stroke(svg, `M${x + 130 * u} ${y} H${x} M${x + 22 * u} ${y - 18 * u} L${x} ${y} L${x + 22 * u} ${y + 18 * u}`,
         CUES.palette.accent, 6 * u, cue.at + 0.1);
-      boxed(path, 'arrow', `arrow of code line ${cue.line + 1}`);
+      boxed(path, 'arrow', `arrow of code line ${cue.line + view.first}`);
       if (next) at(path, [{ opacity: 1 }, { opacity: 0 }], next.at, 0.2, { fill: 'forwards' });
     } else {
       const chip = make('div', 'note', cue.note, scroll);

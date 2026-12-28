@@ -40,7 +40,8 @@ SCORES = {"lens": 5, "proof": 5, "freshness": 5, "audience_pull": 5, "distinctne
 CARD = {
     "title": "Your AI Wrote Checks, Not Tests",
     "pillar": "Testing AI",
-    "rst_concept": "Testing vs checking",
+    "concept": "A passing check can miss what matters",
+    "example": "Coupon discount in a checkout service",
     "claim": "AI writes great unit tests",
     "tester_question": "Can any of these tests fail for a reason that matters?",
     "proof": "Mutation run on AI-written tests",
@@ -258,6 +259,62 @@ def test_markdown_card_is_written_next_to_the_card(root, capsys):
     assert "65 / 65" in text
     assert "https://www.youtube.com/watch?v=topical1" in text
     assert "offtopic1" not in text
+
+
+def test_markdown_card_shows_the_concept_and_the_example(root, capsys):
+    card = write_card(root)
+    assert run(root, card, FakeYouTube()) == 0
+    text = card.with_suffix(".md").read_text()
+    assert f"| Concept | {CARD['concept']} |" in text
+    assert f"| Example | {CARD['example']} |" in text
+
+
+def test_card_with_the_old_rst_concept_field_is_refused_naming_its_replacement(root, capsys):
+    # #93 item 3: the channel no longer credits Rapid Software Testing.
+    fake = FakeYouTube()
+    assert run(root, write_card(root, {**CARD, "rst_concept": "Testing vs checking"}), fake) == 2
+    err = capsys.readouterr().err
+    assert "rst_concept" in err and "concept" in err and "example" in err
+    assert fake.calls == []
+
+
+def past_card(root, number, **fields):
+    folder = root / ".projects/content/yt-example/videos" / str(number)
+    folder.mkdir(parents=True)
+    path = folder / "idea-card.json"
+    path.write_text(json.dumps({**CARD, **fields}))
+    return path
+
+
+def test_markdown_lists_past_videos_sharing_a_concept_or_example_key_word(root, capsys):
+    # #93 item 1: #92 was refused at gate 1 for repeating the concept and example of #38, #39, #40.
+    past_card(root, 38, concept="Mutation shows which checks matter", example="Pricing rules")
+    past_card(root, 40, concept="Tests that fake their collaborator", example="Discount codes for a shop")
+    past_card(root, 41, concept="An agent misreads the requirement", example="Dental clinic reminders")
+    card = past_card(root, 50)
+    assert run(root, card, FakeYouTube()) == 0
+    text = card.with_suffix(".md").read_text()
+    section = text.split("## Past videos close in concept or example")[1].split("\n## ")[0]
+    assert "- #38: Mutation shows which checks matter / Pricing rules" in section
+    assert "- #40: Tests that fake their collaborator / Discount codes for a shop" in section
+    assert "#41" not in section and "#50" not in section
+
+
+def test_markdown_names_past_videos_whose_card_has_no_concept_or_example(root, capsys):
+    old = {k: v for k, v in CARD.items() if k not in ("concept", "example")}
+    folder = root / ".projects/content/yt-example/videos/38"
+    folder.mkdir(parents=True)
+    (folder / "idea-card.json").write_text(json.dumps(old))
+    card = write_card(root)
+    assert run(root, card, FakeYouTube()) == 0
+    assert "Not compared, no concept or example on their card: #38." in card.with_suffix(".md").read_text()
+
+
+def test_markdown_says_when_no_past_video_is_close(root, capsys):
+    past_card(root, 41, concept="An agent misreads the requirement", example="Dental clinic reminders")
+    card = write_card(root)
+    assert run(root, card, FakeYouTube()) == 0
+    assert "No past video shares a key word" in card.with_suffix(".md").read_text()
 
 
 def test_invalid_channel_is_refused(root, capsys):

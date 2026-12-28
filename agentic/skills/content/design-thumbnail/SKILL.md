@@ -18,7 +18,7 @@ description: Use at a video's packaging stage, from youtube-producer, or when th
 
 1. **Check the stage:** `C status <n> --channel <channel>` must show stage `packaging`; else stop and report the stage.
 2. **Choose the layout** (`--layout`; the templates are `references/<layout>.html` with `references/thumbnail.css` and `references/fit.js`):
-   - `spot-the-bug`, the channel's signature, for a Spot the Bug video or any video whose claim is one line of code: the demo's code in a panel under a chip naming who wrote it (`--chip`, default "Written by AI"; give the true author, or `--chip ""` to hide it, when AI did not write it), the buggy line marked, the challenge text at the right, art optional (a character with a face below the text).
+   - `spot-the-bug`, the channel's signature, for a Spot the Bug video or any video whose claim is one line of code, never for a mindset or human-element video, whose text is the human question (checklist point 12): the demo's code in a panel under a chip naming who wrote it (`--chip`, default "Written by AI"; give the true author, or `--chip ""` to hide it, when AI did not write it), the buggy line marked, the challenge text at the right, art optional (a character with a face below the text).
    - `face-off` only when the video compares two things and each can fill its half: two characters, one text half over each.
    - Else the default: `split` (subject right, text left) or `big-subject` (one close-up character left, text right), by issue number, so neighbouring videos differ. The owner may name any layout.
 3. **Write the text**, by these rules, which `T` enforces (exit 2 names the broken one):
@@ -44,7 +44,7 @@ description: Use at a video's packaging stage, from youtube-producer, or when th
    9. Warm white text with one cyan key word; red only as a small accent shape (bug glyph, squiggle, underline, disc), never as text and never a large ring (F13, H5).
    10. Contrast: text 4.5:1 and markers 3:1, which `T` checks on both `thumbnail.field` colours and the code panel; check the art next to them by eye too (F12, H5).
    11. Simple: subject, text, and one marker; nothing else competes (F2).
-   12. Accurate: it shows what the video shows, and the question matches its answer (F6).
+   12. Accurate: it shows what the video shows, and the question matches its answer (F6); it shows the video's insight, not only its artifact: a mindset or human-element video shows the human question a tester asks that AI does not, never a code panel standing in for the topic (owner, #92).
    13. The art has no letters, numbers, fake writing, or logos (F16).
    14. Recognisably the channel's (its field colour, code panel or clay style, cyan key word, text placement) while this video's subject is new (F7, H7).
    - A fault in one candidate: drop it. Every candidate faulty: write a new subject and, with the owner's yes to the cost, rerun with `--new-art`; a text change only: rerun without it (free). A layout fault: propose it to the producer as an improvement for the retrospective; never edit the templates in a video run.

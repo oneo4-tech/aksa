@@ -98,6 +98,28 @@ def test_scaffold_creates_the_readme_demo_tests_and_tape(root):
     assert "{{" not in readme
 
 
+def test_the_readme_and_kit_take_the_script_title_over_the_issue_title(root):
+    # #93 item 16: on #92 the README and AGENTS.md heading showed the issue title, not the script's.
+    folder = clone(root) / "42-mocked-tests"
+    video = root / ".projects" / "content" / "yt-example" / "videos" / "42"
+    (video / "script.json").write_text(json.dumps({"title": "Testing mindset for AI-written code"}))
+    assert scaffold.main(ARGV, root=root, gh=FakeGitHub()) == 0
+    readme = (folder / "README.md").read_text()
+    agents = (folder / "ai-kit" / "AGENTS.md").read_text()
+    assert readme.startswith("# Testing mindset for AI-written code\n")
+    assert agents.startswith('## Rules from "Testing mindset for AI-written code"')
+    assert "Are they testing anything?" not in readme + agents
+
+
+def test_an_unreadable_script_is_refused_naming_it(root, capsys):
+    path = clone(root)
+    video = root / ".projects" / "content" / "yt-example" / "videos" / "42"
+    (video / "script.json").write_text("{not json")
+    assert scaffold.main(ARGV, root=root, gh=FakeGitHub()) == 2
+    assert "script.json" in capsys.readouterr().err
+    assert not (path / "42-mocked-tests").exists()
+
+
 def test_the_readme_links_the_channel_and_the_folder_never_the_private_issue(root):
     folder = clone(root) / "42-mocked-tests"
     scaffold.main(ARGV, root=root, gh=FakeGitHub())

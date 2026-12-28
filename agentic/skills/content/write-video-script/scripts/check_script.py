@@ -21,16 +21,23 @@ Reads videos/<N>/script.json in the channel workspace, written by write-video-sc
       stake   one line: why it matters, such as "They pass, and checkout still overcharges"
     title, points, terminal
       visual  on-screen text, where code values and digits belong; a points scene is prose, never code
+    terminal
+      steps   optional: the 1-based "# comment" step numbers of its demo.tape section it records, in
+              increasing order, such as [2, 3]; a cut Short whose narration compresses a section names
+              the steps it narrates; absent, every step (build-video-demo's record.py drops the others)
     code
       code    the demo file shown, such as demo/checkout.py
+      lines   optional: [first, last], the file's lines shown, counted from 1 and inclusive, such as
+              [20, 29]; numbered as in the file; absent, the whole file. A Short reusing a long-form
+              demo shows a wide file's part this way
       marks   optional: the lines the narration names, [{"line": N, "note": "short label",
-              "at": "word"}], N counted from 1; the renderer highlights line N with its note when
-              say reaches the word at
+              "at": "word"}], N the file's line number, from 1 and inside lines; the renderer
+              highlights line N with its note when say reaches the word at
     split     the code under test and its tests side by side, the cold open of a code challenge:
       left    {"code": "demo/checkout.py", "label": "The code"}
       right   {"code": "tests/test_checkout.py", "label": "The tests"}
-      marks   optional, inside each side ({"code", "label", "marks"}), as for code; render.py
-              reads them there
+      lines, marks  optional, inside each side ({"code", "label", "lines", "marks"}), as for code;
+              render.py reads them there
       hook    optional in a long-form, required in a Short: HOOK_WORDS (2-8) words of curiosity,
               such as "This test has never failed", shown large and said in say's first sentence
     compare   two named things side by side, such as testing versus checking:
@@ -135,6 +142,16 @@ credit the concept and its source. Scene rules:
     notes): the kit explains each file and how to use it; when videos/<N>/demo.json names the
     demo folder, its card shows <demo link>/ai-kit and, when that folder exists in the demo clone
     (channel.yaml demos.path), each file is in it.
+Warnings, printed on stderr as warning: lines that never change the exit code, name what would fail later at
+render-video, before narration is paid for:
+  - a drawn scene after the first (not terminal) whose heading's leading key word (KEY_LETTERS letters or more, not
+    in STOP_WORDS) is not among the first HEADING_WORDS (3) words of its say, and whose first sentence has no
+    TRANSITIONS cue: render shows the heading at that word or the bridge, so the scene would start blank;
+  - when the demo files are in the demo clone (demo.json's folder), each mark of a code scene or split side with no
+    free spot for its note on the video's own layout (LAYOUTS: long-form or short, code or split), estimated from
+    the shown lines (its lines range) and the note's length by crowded_marks, a mirror of render-video's
+    references/scene.js markSpot, the source of truth; the fix: shorten the line, its neighbours, or the note, or
+    show a line range.
 say keeps the real words: narrate-video applies the channel's pronunciation list just before
 synthesis, so captions taken from the script show them.
 
@@ -153,6 +170,7 @@ channel), 3 refused (a writing rule, length, or citation problem).
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -208,6 +226,7 @@ FUNCTION_WORDS = {"a", "an", "and", "are", "at", "by", "can", "for", "i", "in", 
 # A bridge from the scene before (owner, fifth review): the first sentence of each scene after the first has one.
 TRANSITIONS = ["now that", "now", "next", "so", "but", "here", "with that", "let us", "let's", "we have seen",
                "first", "then", "finally", "one more", "before", "after", "also", "because", "instead", "again"]  # fmt: skip
+HEADING_WORDS = 3  # a later drawn scene's heading word is said within these first words of say, or after a bridge
 TRANSITION = re.compile(r"(?<![\w'])(" + "|".join(map(re.escape, TRANSITIONS)) + r")(?![\w'])", re.IGNORECASE)
 # Grammar flags (owner, fifth review): cheap patterns that are wrong in any line; the writer's grammar pass judges
 # the rest. A word said twice ("the the"; "that that" and "had had" can be right); a line ending on an article,
@@ -230,6 +249,17 @@ STOP_WORDS = {
     "there", "these", "they", "this", "those", "under", "versus", "very", "what", "when", "where",
     "which", "while", "will", "with", "would", "your",
 }  # fmt: skip
+# Mark space (#107): each layout's code panel in design pixels, from render-video's references/scene.css, code.html,
+# and split.html, and its font cap (codeView's maxSize: 30 code, 26 split) and rows in view (render.py ROWS and
+# SPLIT_ROWS): (width, height, font cap, rows). A Short's split side is the share of its stacked half (382.5) below
+# the label (56).
+LAYOUTS = {
+    ("long-form", "code"): (1760, 740, 30, 14),
+    ("long-form", "split"): (860, 734, 26, 16),
+    ("short", "code"): (960, 749, 30, 10),
+    ("short", "split"): (960, 326.5, 26, 10),
+}
+NOTE_EM = 0.55  # a mark note's average character width in Space Grotesk 600, an estimate
 
 
 class BadInput(Exception):
@@ -296,17 +326,22 @@ def _lines(value, least: int = 1) -> bool:
 
 
 def shown_problems(scene: dict) -> list[str]:
-    """Missing or invalid fields of what a split, compare, or kit scene shows, and of marks."""
+    """Missing or invalid fields of what a split, compare, or kit scene shows, and of marks, line ranges, and
+    steps."""
     kind, problems = scene.get("kind"), []
     if kind == "split":
         for side in SIDES:
             part = scene.get(side)
             if not (isinstance(part, dict) and _text(part.get("code")) and _text(part.get("label"))):
                 problems.append(f"{side}: must be {{code, label}}, the file shown and its label")
-            elif "marks" in part and not (isinstance(part["marks"], list) and all(map(_mark_ok, part["marks"]))):
+            elif not _marks_ok(part):
                 problems.append(f'{side}: marks: each must be {{"line": N from 1, "note": text, "at": word}}')
+            else:
+                problems += [f"{side}: {p}" for p in _range_problems(part)]
         if "marks" in scene:
             problems.append("marks: a split's marks go inside its left or right side")
+        if "lines" in scene:
+            problems.append("lines: a split's line ranges go inside its left or right side")
     if kind == "compare":
         for side in SIDES:
             part = scene.get(side)
@@ -351,12 +386,52 @@ def shown_problems(scene: dict) -> list[str]:
             problems.append(f"files: must be {REPO_FILES[0]}-{REPO_FILES[1]} lines: the folder's files shown")
         if "link_at" in scene and not _text(scene["link_at"]):
             problems.append("link_at: must be a word of say")
+    if "steps" in scene:
+        steps = scene["steps"]
+        if kind != "terminal":
+            problems.append("steps: only a terminal scene has steps")
+        elif not (
+            isinstance(steps, list)
+            and steps
+            and all(type(n) is int and n >= 1 for n in steps)
+            and steps == sorted(set(steps))
+        ):
+            problems.append(
+                "steps: must be a non-empty increasing list of its tape section's '# comment' step numbers, from 1"
+            )
     if "marks" in scene and kind != "split":
         if kind != "code":
             problems.append("marks: only code and split scenes have marks")
-        elif not (isinstance(scene["marks"], list) and all(map(_mark_ok, scene["marks"]))):
+        elif not _marks_ok(scene):
             problems.append('marks: each must be {"line": N from 1, "note": text, "at": word}')
+    if "lines" in scene and kind not in ("code", "split"):
+        problems.append("lines: only code scenes and split sides have a line range")
+    if kind == "code" and _marks_ok(scene):
+        problems += _range_problems(scene)
     return problems
+
+
+def _range_problems(holder: dict) -> list[str]:
+    """What is wrong with the optional line range of a code scene or split side, whose marks are well formed: not
+    [first, last] from 1, or a mark outside it."""
+    if "lines" not in holder:
+        return []
+    span = holder["lines"]
+    if not (
+        isinstance(span, list)
+        and len(span) == 2
+        and all(type(n) is int and n >= 1 for n in span)
+        and span[0] <= span[1]
+    ):
+        return ["lines: must be [first, last], line numbers from 1 with first <= last"]
+    first, last = span
+    outside = [mark["line"] for mark in holder.get("marks", []) if not first <= mark["line"] <= last]
+    return [f"marks: line {outside[0]} is outside lines {first} to {last}"] if outside else []
+
+
+def _marks_ok(holder: dict) -> bool:
+    marks = holder.get("marks", [])
+    return isinstance(marks, list) and all(map(_mark_ok, marks))
 
 
 def _repo_problems(scene: dict) -> list[str]:
@@ -854,6 +929,118 @@ def problems(
     return found
 
 
+def heading_warnings(scenes: list[dict]) -> list[str]:
+    """Each drawn scene after the first (not terminal) whose heading's leading key word is not among the first
+    HEADING_WORDS words of its say and whose first sentence has no TRANSITIONS cue: render-video shows the heading at
+    that word or the bridge, so its first second would be blank."""
+    found = []
+    for index, scene in enumerate(scenes[1:], 2):
+        keys = [w for w in re.findall(rf"[A-Za-z]{{{KEY_LETTERS},}}", scene["heading"]) if w.lower() not in STOP_WORDS]
+        first = _sentence_texts(scene["say"])[:1]
+        if scene["kind"] == "terminal" or not keys or not first or TRANSITION.search(first[0].replace("\u2019", "'")):
+            continue
+        opening = set(_stems(" ".join(WORD.findall(spoken(scene["say"]))[:HEADING_WORDS])))
+        if _stems(keys[0])[0] not in opening:
+            found.append(
+                f"scene {index}: heading: '{keys[0]}' is not in the first {HEADING_WORDS} words of say, and its first "
+                "sentence has no bridge, so render-video would show nothing at first; open on the heading's word or a "
+                "bridge cue (now, so, next, ...)"
+            )
+    return found
+
+
+def _scroll_tops(count: int, marked: list[int], rows: int) -> list[int]:
+    """The view's first line at each mark, as render.py scroll_tops."""
+    top, tops = 0, []
+    for line in marked:
+        top = min(max(0, min(top, line - 1), line + 2 - rows), max(count - rows, 0))
+        tops.append(top)
+    return tops
+
+
+def crowded_marks(lines: list[str], marks: list[dict], layout: tuple) -> list[dict]:
+    """The marks (line counted from 0 in lines, the lines shown) for which no free spot holds the note: a mirror of
+    codeView and its markSpot in render-video's references/scene.js, the source of truth, never changed by this.
+    It fits the font to the longest line and the rows in view, then tries the side spot on the marked row, else a
+    spot on the nearest row above or below with its vertical connector; a spot is free when no code character,
+    earlier note, or connector lies under it. Boxes are (left, top, right, bottom) in scroll pixels; the note's
+    width is estimated at NOTE_EM."""
+    width, height, cap, rows = layout
+    inner, inset, gap, wing = width - 4, 16, 12, 12  # inside the panel's 2 px border
+    shown = min(max(len(lines), 1), rows)
+    wide = max([len(line) for line in lines] + [20]) + 4
+    size = min(cap, (inner - 56 - inset - 60) / (wide * 0.6), (height - 4 - 56 - 30) / (shown * 1.6))
+    lh, ch, frame = size * 1.6, size * 0.6, inner - 56
+    font = max(min(24, size * 0.95, (lh - 10) / 1.15), 14)
+    h = font * 1.15 + 10
+
+    def chars(i):
+        return inset + (len(lines[i]) + 4) * ch if 0 <= i < len(lines) else 0
+
+    def clear(box):
+        i = max(math.floor((box[1] + 1) / lh), 0)
+        while i * lh < box[3] - 1:
+            if chars(i) + gap > box[0]:
+                return False
+            i += 1
+        return not any(box[0] < q[2] and q[0] < box[2] and box[1] < q[3] and q[1] < box[3] for q in taken)
+
+    taken, crowded = [], []
+    for mark, top in zip(marks, _scroll_tops(len(lines), [m["line"] for m in marks], rows)):
+        line, w = mark["line"], len(mark["note"]) * NOTE_EM * font + 32
+        far, y, x = frame - w - 14, line * lh + lh / 2, chars(line) + gap
+
+        def place(r, top=top):  # the note's top on row r, kept inside the view
+            return min(max(r * lh + (lh - h) / 2, top * lh), (top + shown) * lh - h)
+
+        spots = []
+        if (left := x + 48) <= far:
+            spots.append(((left, place(line), left + w, place(line) + h), (x, y - wing, left, y + wing)))
+        for r in (r for d in range(1, shown) for r in (line - d, line + d) if top <= r < top + shown):
+            t, left = place(r), min(x, far)
+            tip, edge = max(left + 16, x + wing), t + h if t + h <= y else t
+            if left < 0 or tip > left + w - 16 or abs(edge - y) < 24 or (t < (line + 1) * lh and t + h > line * lh):
+                continue
+            spots.append(
+                ((left, t, left + w, t + h), (tip - wing, min(edge, y - wing), tip + wing, max(edge, y + wing)))
+            )
+        spot = next((s for s in spots if clear(s[0]) and clear(s[1])), None)
+        if spot is None:  # scene.js's fallback: the note at the view's right, which render refuses
+            crowded.append(mark)
+            spot = ((far, place(line), far + w, place(line) + h), (x, y - wing, far, y + wing))
+        taken += spot
+    return crowded
+
+
+def mark_warnings(script: dict, codes: dict[str, str]) -> list[str]:
+    """Each mark of a code scene or split side whose file is in codes (name: text) with no free spot for its note on
+    the video's own layout (LAYOUTS), its lines range shown."""
+    found = []
+    for index, scene in enumerate(script["scenes"], 1):
+        kind = scene["kind"]
+        holders = [("", scene)] if kind == "code" else [(f"{s}: ", scene[s]) for s in SIDES] if kind == "split" else []
+        for field, holder in holders:
+            if not holder.get("marks") or holder["code"] not in codes:
+                continue
+            lines = codes[holder["code"]].expandtabs(4).rstrip("\n").splitlines()
+            first, last = holder.get("lines") or (1, len(lines))
+            if last > len(lines) or any(m["line"] > len(lines) for m in holder["marks"]):
+                continue  # render-video refuses a range or mark past the file's end
+            marks = [m | {"line": m["line"] - first} for m in holder["marks"]]
+            for mark in crowded_marks(lines[first - 1 : last], marks, LAYOUTS[(script["type"], kind)]):
+                found.append(
+                    f"scene {index}: {field}marks: line {mark['line'] + first} has no free space for its note "
+                    f"'{mark['note']}' on a {script['type']}'s {kind}; shorten the line, its neighbours, or the note, "
+                    "or show a line range (lines)"
+                )
+    return found
+
+
+def warnings(script: dict, codes: dict[str, str]) -> list[str]:
+    """What may fail at render but is not a writing rule: printed as warning: lines, never refused."""
+    return heading_warnings(script["scenes"]) + mark_warnings(script, codes)
+
+
 # Thin shell: the script and citations files.
 
 
@@ -877,6 +1064,16 @@ def demo_kit(folder: Path, config: dict, root: Path) -> tuple[dict | None, Path 
     return demo, kit_dir if kit_dir.is_dir() else None
 
 
+def demo_codes(script: dict, demo: dict | None, config: dict, root: Path) -> dict[str, str]:
+    """The text of each file a code or split scene shows that is in the demo's folder of the demo clone."""
+    if not demo:
+        return {}
+    folder = root / ".projects" / "content" / config["demos"]["path"] / demo["folder"]
+    names = {s["code"] for s in script["scenes"] if s["kind"] == "code"}
+    names |= {s[side]["code"] for s in script["scenes"] if s["kind"] == "split" for side in SIDES}
+    return {name: (folder / name).read_text() for name in names if (folder / name).is_file()}
+
+
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("channel")
@@ -894,6 +1091,7 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
         demo, kit_dir = demo_kit(folder, channel.config, root)
         pace = channel.config["voice"]["pace"]
         found = problems(script, channel.config, pace, citations, demo, kit_dir)
+        cautions = warnings(script, demo_codes(script, demo, channel.config, root))
     except (BadInput, youtube_channel.ChannelError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -911,6 +1109,8 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     print(json.dumps(report, indent=1))
     for problem in found:
         print(f"refused: {problem}", file=sys.stderr)
+    for caution in cautions:
+        print(f"warning: {caution}", file=sys.stderr)
     return 3 if found else 0
 
 

@@ -12,9 +12,11 @@ Reads, in the channel workspace:
   music/bed.mp3                 the channel's music bed (MUSIC), supplied by the owner
                                 (style guide Audio; the Lyria ambient bed, decision 39)
 
-and channel.yaml loudness (lufs, true_peak) and music_db. It writes render/final.mp4 (H.264,
-AAC 48 kHz) and, for a long-form, render/final.srt, and prints a report: type, width,
-height, seconds, file, captions (the SRT file, or burned), measured (lufs and true_peak of
+and channel.yaml loudness (lufs, true_peak) and music_db. It refuses stale clips, naming each scene: a
+scene of script.json that render/scenes.json lacks, and a render/scenes/NN.mp4 missing or older (modification
+time) than script.json or its narration/NN.wav, as a failed render leaves them (#108); render again with render.py.
+It writes render/final.mp4 (H.264, AAC 48 kHz) and, for a long-form, render/final.srt, and prints a report: type,
+width, height, seconds, file, captions (the SRT file, or burned), measured (lufs and true_peak of
 the written final.mp4, from one more loudnorm pass over it), and mix_before (the mix's
 loudness before normalising). The report only states the loudness; it never refuses a miss.
 
@@ -46,7 +48,8 @@ overlaid by ffmpeg.
 Needs Google Chrome (Shorts), ffmpeg, whisper-cli with its model, and the fonts (README, Setup).
 
 Exit codes: 0 assembled, 1 a tool or file error, 2 bad input (an invalid script or channel,
-a missing or stale scene report (a Short's without texts), narration, or music bed, or a silent mix).
+a missing or stale scene report (a Short's without texts) or scene clip, narration, or music bed, or a silent
+mix).
 """
 
 import argparse
@@ -306,8 +309,12 @@ def problems(script, scenes) -> list[str]:
         if not (isinstance(scene, dict) and isinstance(scene.get("say"), str) and scene["say"].strip()):
             found.append(f"scene {index}: say: must be a non-empty string")
     report = scenes.get("scenes") if isinstance(scenes, dict) else None
-    if not (isinstance(report, list) and len(report) == len(script["scenes"]) and scenes.get("type") == script["type"]):
+    count = len(script["scenes"])
+    if not (isinstance(report, list) and len(report) <= count and scenes.get("type") == script["type"]):
         found.append("render/scenes.json: does not match script.json; render the scenes again (render.py)")
+    elif len(report) < count:
+        found += [f"render/scenes.json: scene {index}: missing; render the scenes again (render.py)"
+                  for index in range(len(report) + 1, count + 1)]  # fmt: skip
     elif script["type"] == "short":
         found += [
             f"render/scenes.json: scene {index}: texts: missing, from an older render.py; render the scenes again"
@@ -318,10 +325,39 @@ def problems(script, scenes) -> list[str]:
     return found
 
 
+def stale(script: float, times: list[tuple[float | None, float | None]]) -> list[str]:
+    """Each scene whose clip is missing or older than script.json or its narration: times gives, per script scene,
+    the modification times of render/scenes/NN.mp4 and narration/NN.wav, None when missing."""
+    found = []
+    for index, (clip, narration) in enumerate(times, 1):
+        name = f"scene {index}: render/scenes/{index:02d}.mp4"
+        newer = [f for f, t in [("script.json", script), (f"narration/{index:02d}.wav", narration)]
+                 if clip is not None and t is not None and clip < t]  # fmt: skip
+        if clip is None or newer:
+            reason = "missing" if clip is None else f"older than {' and '.join(newer)}"
+            found.append(f"{name}: {reason}; render the scenes again (render.py)")
+    return found
+
+
 # Thin shell: whisper-cli, Chrome, ffmpeg, and the video's files.
 
 Snap = Callable[[str, tuple[int, int], int, Path], None]
 Run = Callable[[list[str]], str]
+
+
+def mtime(path: Path) -> float | None:
+    """A file's modification time, None when it is missing."""
+    try:
+        return path.stat().st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def clip_times(video: Path, script: dict) -> list[tuple[float | None, float | None]]:
+    """Per script scene, the modification times of its clip and its narration (stale)."""
+    numbers = range(1, len(script["scenes"]) + 1)
+    return [(mtime(video / "render" / "scenes" / f"{n:02d}.mp4"), mtime(video / "narration" / f"{n:02d}.wav"))
+            for n in numbers]  # fmt: skip
 
 
 def ffmpeg(command: list[str]) -> str:
@@ -359,8 +395,6 @@ def assemble(video: Path, workspace: Path, script: dict, scenes: list[dict], con
     if not music.is_file():
         raise BadInput(f"{music}: missing; put the channel's music bed there (style guide Audio)")
     clips = [video / scene["file"] for scene in scenes]
-    if missing := [str(c) for c in clips if not c.is_file()]:
-        raise BadInput(f"{', '.join(missing)}: missing; render the scenes again (render.py)")
     wavs = [video / scene["narration"] for scene in scenes]
     narrations = [render.narration_seconds(wav) for wav in wavs]
     heard = [render.words_from(transcribe(wav), narrate.spoken_split) for wav in wavs]
@@ -415,7 +449,7 @@ def main(
         video = channel.workspace / "videos" / str(args.number)
         script = render.read_json(video / "script.json", "missing; write-video-script writes it")
         scenes = render.read_json(video / "render" / "scenes.json", "missing; render the scenes first (render.py)")
-        if found := problems(script, scenes):
+        if found := problems(script, scenes) or stale(mtime(video / "script.json"), clip_times(video, script)):
             raise BadInput(f"{video}:\n  " + "\n  ".join(found))
         report = assemble(video, channel.workspace, script, scenes["scenes"], channel.config, transcribe, snap, run)
     except (BadInput, youtube_channel.ChannelError) as error:

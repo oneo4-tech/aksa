@@ -232,6 +232,26 @@ def test_cue_times_never_go_back_in_time():
     assert times == [round(render.LEAD + 0.2, 3), round(render.LEAD + 0.6, 3)]
 
 
+@pytest.mark.parametrize(
+    "name, heard",
+    [("Agent", "agent's"), ("Agent", "agent\u2019s"), ("Skill", "skills"), ("Test", "tests"), ("Patch", "patches"),
+     ("Agents", "agent"), ("Case", "cases"), ("Use", "uses"), ("Phase", "phases"), ("Database", "databases"),
+     ("Response", "responses")],
+)  # fmt: skip
+def test_a_heard_possessive_or_plural_names_its_cue_word(name, heard):
+    # #93 item 13: "agent's" never cued the agent item, nor "skills" the skill one.
+    words = render.words_from(whisper_json([("so", 0.1, 0.2), (heard, 0.6, 0.8)]))
+    at = round(render.LEAD + 0.6, 3)
+    assert render.cue_times([name], words)[0]["at"] == render.heading_time(name, words) == at
+
+
+@pytest.mark.parametrize("name, heard", [("Glas", "glass"), ("Tes", "tests")])
+def test_a_heard_word_is_not_shortened_past_its_plural_or_below_four_letters(name, heard):
+    words = render.words_from(whisper_json([(heard, 0.6, 0.8)]))
+    with pytest.raises(render.Unheard):
+        render.cue_times([name], words)
+
+
 def test_code_scene_focuses_the_line_whose_name_the_narration_says(tmp_path, fonts, capsys):
     files(tmp_path)
     fakes = Fakes(heard={2: [("look", 0.0, 0.1), ("patch", 0.8, 1.0), ("assert", 2.5, 2.9)]})  # "patch" once typed in
@@ -667,6 +687,7 @@ def test_a_split_scene_shows_two_files_each_with_its_label_and_marks(tmp_path, f
     assert first["left"] | {"lines": None} == {
         "label": "The code",
         "file": "demo/discount.py",
+        "first": 1,
         "lines": None,
         "typing": 0,
         "rows": rows,
@@ -893,6 +914,21 @@ def test_a_repo_card_enters_first_then_lists_its_files_as_named_and_wipes_in_its
     assert times == [at["agent"], at["skill"], at["scripts"], at["mutation"]]
 
 
+def test_repo_files_sharing_their_only_heard_word_list_together_at_it():
+    # #91: "two scripts" names both scripts/ files; neither second file's own words is said.
+    words = said("It holds the agents file and two scripts.")
+    at = {w["word"]: round(render.LEAD + w["start"], 3) for w in words}
+    scene = REPO | {"files": ["AGENTS.md", "scripts/find_self_mocks.py", "scripts/mutation_smoke.py"]}
+    cues = render.repo_cues(scene, words)
+    assert [f["heard"] for f in cues["files"]] == [at["agents"], at["scripts"], at["scripts"]]
+
+
+@pytest.mark.parametrize("files", [["AGENTS.md", "tools/run.py"], ["scripts/a.py", "tools/run.py"]])
+def test_a_repo_file_naming_no_heard_word_is_still_refused(files):
+    with pytest.raises(render.Unheard, match="tools/run.py"):
+        render.repo_cues(REPO | {"files": files}, said("It holds the agents file and two scripts."))
+
+
 def test_a_repo_link_whose_cue_is_unheard_follows_the_files():
     words = said("Here is the kit. Agents rules, a skill, scripts to find self mocks, and a mutation smoke script.")
     cues = render.scene_cues(REPO | {"link_at": "github"}, 2, words, 5.0, render.SIZES["short"], CONFIG, None)
@@ -1056,6 +1092,48 @@ def test_a_drawn_scene_with_nothing_in_its_first_second_is_refused_naming_the_fi
     code, _, err = run(tmp_path, fakes := Fakes(heard={1: heard}), capsys)
     assert code == 2 and "scene 1:" in err and "1 s" in err and fakes.pages == [], err
     assert "open the narration on the heading's words" in err and "filler or transition title scene" in err
+
+
+BRIDGED = {"kind": "title", "heading": "Rounding bug", "visual": "Hides",
+           "say": "Now that we have seen it, the rounding bug hides in one line."}  # fmt: skip
+FILLER = {"kind": "title", "heading": "One", "visual": "one", "say": "One."}
+
+
+def bridge_plan(scenes):
+    """render.plan of the scenes, each heard as its say, a word every 0.3 s."""
+    script = {"type": "long-form", "scenes": scenes}
+    return render.plan(script, [6.0] * len(scenes), [said(s["say"]) for s in scenes], CONFIG, CODES, None)
+
+
+def test_a_late_heading_after_the_first_scene_shows_at_its_narrations_bridge_cue():
+    # #88: a scene opening on a bridge ("Now that we have seen...") says no heading word in its first second.
+    heading = bridge_plan([FILLER, BRIDGED])[1]["cues"]["heading"]
+    assert (heading["at"], heading["heard"]) == (render.LEAD, render.LEAD)  # at "now", heard at "now"
+
+
+@pytest.mark.parametrize(
+    "scenes",
+    [
+        [BRIDGED],  # scene 1 keeps its heading's own words
+        [FILLER, BRIDGED | {"say": "Look closely at this line, the rounding bug hides in it."}],  # no bridge
+    ],
+)
+def test_a_late_heading_without_a_bridge_after_the_first_scene_is_still_refused_as_blank(scenes):
+    with pytest.raises(render.BadInput, match=f"scene {len(scenes)}: nothing shows"):
+        bridge_plan(scenes)
+
+
+def test_the_bridge_words_are_the_first_words_of_the_script_checks_transition_cues():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/content/write-video-script/scripts"))
+    import check_script
+
+    assert render.BRIDGE == {cue.split()[0] for cue in check_script.TRANSITIONS}
+
+
+def test_a_heading_heard_within_blank_max_keeps_its_own_word_over_a_bridge():
+    scene = BRIDGED | {"say": "So the rounding bug hides in one line."}
+    heading = bridge_plan([FILLER, scene])[1]["cues"]["heading"]
+    assert heading["at"] == heading["heard"] == round(render.LEAD + 0.6, 3)  # at "rounding", not "so"
 
 
 KIT = {
@@ -1282,3 +1360,67 @@ def test_render_refuses_a_layout_problem_naming_the_scene_and_time(tmp_path, fon
     text = "mark on line 3: no free space for its note; shorten the line or the note (write-video-script)"
     code, _, err = run(tmp_path, Fakes(layout={2: ({}, [{"at": 1.234, "text": text}])}), capsys)
     assert code == 2 and f"scene 2 at 1.23 s: {text}" in err, err
+
+
+WIDE = "".join(f"line_{n} = {n}\n" for n in range(1, 41))  # a 40-line demo file
+RANGED = {"kind": "code", "heading": "Look closer", "code": "demo/wide.py", "lines": [20, 29],
+          "marks": [{"line": 23, "note": "sets it", "at": "closer"}], "say": "Look closer at the code."}  # fmt: skip
+
+
+def ranged_plan(scene):
+    """render.plan of one scene showing demo/wide.py, heard as its say."""
+    script = {"type": "short", "scenes": [scene]}
+    return render.plan(script, [6.0], [said(scene["say"])], CONFIG, {"demo/wide.py": WIDE} | CODES, None)
+
+
+def test_a_code_scene_with_a_line_range_shows_only_those_lines_numbered_as_in_the_file():
+    # #106: a Short reusing a long-form demo shows a part of a wide file instead of a new compact demo folder.
+    cues = ranged_plan(RANGED)[0]["cues"]
+    assert cues["lines"] == WIDE.splitlines()[19:29] and cues["first"] == 20
+    assert [cue["line"] for cue in cues["focus"]] == [3]  # file line 23, the range's fourth line
+
+
+@pytest.mark.parametrize(
+    "scene, problem",
+    [
+        (RANGED | {"lines": [35, 41]}, "scene 1: lines: 35 to 41 is past the end of demo/wide.py (40 lines)"),
+        (RANGED | {"marks": [RANGED["marks"][0] | {"line": 30}]}, "scene 1: marks: line 30 is outside lines 20 to 29"),
+        (RANGED | {"marks": [RANGED["marks"][0] | {"line": 19}]}, "scene 1: marks: line 19 is outside lines 20 to 29"),
+    ],
+)
+def test_a_range_past_the_files_end_or_a_mark_outside_its_range_is_refused(scene, problem):
+    with pytest.raises(render.BadInput, match=re.escape(problem)):
+        ranged_plan(scene)
+
+
+def test_a_split_sides_line_range_shows_only_those_lines_and_refuses_a_mark_outside_it():
+    side = {"code": "demo/wide.py", "label": "The code", "lines": [5, 8]}
+    split = SPLIT | {"left": side | {"marks": [{"line": 6, "note": "n", "at": "code"}]}}
+    left = ranged_plan(split)[0]["cues"]["left"]
+    assert (left["lines"], left["first"], left["focus"][0]["line"]) == (WIDE.splitlines()[4:8], 5, 1)
+    with pytest.raises(render.BadInput, match="scene 1: marks: line 9 is outside lines 5 to 8"):
+        ranged_plan(SPLIT | {"left": side | {"marks": [{"line": 9, "note": "n", "at": "code"}]}})
+
+
+@pytest.mark.parametrize("lines", ["20-29", [20], [0, 5], [9, 3], [1, "5"], [True, 3], [1, 2, 3]])
+def test_a_malformed_line_range_is_refused_on_a_code_scene_and_a_split_side(lines):
+    side = {"code": "demo/wide.py", "label": "The code", "lines": lines}
+    script = {"type": "short", "scenes": [RANGED | {"lines": lines}, SPLIT | {"left": side}]}
+    problem = "lines: must be [first, last], line numbers from 1 with first <= last"
+    assert render.script_problems(script) == [f"scene 1: {problem}", f"scene 2: left: {problem}"]
+
+
+@pytest.mark.parametrize(
+    "narration, line",
+    [(2.0, "still: 1.90 s from 1.10 s"),
+     (6.0, "still: 5.90 s from 1.10 s, over STILL_MAX 3 s: no still screen over a couple of seconds (#93)")],
+)  # fmt: skip
+def test_the_alignment_report_gives_each_drawn_scenes_longest_still_gap_flagged_over_still_max(narration, line):
+    # #93 item 10, the owner: no static screen for more than a couple of seconds. Reported, never refused.
+    # A word every 0.1 s: the last point enters at "assert" (0.7 s + LEAD), the scene ends at LEAD + narration + TAIL.
+    scene = SCENES[0]
+    script = {"type": "long-form", "scenes": [scene]}
+    heard = [said(scene["say"], step=0.1)]
+    scenes = render.plan(script, [narration], heard, CONFIG, CODES, None)
+    report = render.alignment(script, scenes, heard)
+    assert f"\n{line}\n" in report, report

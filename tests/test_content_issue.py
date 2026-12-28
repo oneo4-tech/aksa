@@ -5,6 +5,7 @@ import json
 
 import content_issue as ci
 import pytest
+from github_issues import GitHubError
 from test_factory_issue import FakeGitHub as FactoryFakeGitHub
 from test_youtube_channel import workspace
 
@@ -17,6 +18,14 @@ class FakeGitHub(FactoryFakeGitHub):
     def __init__(self):
         super().__init__()
         self.sub_issues = {}  # parent number -> child numbers
+        self.edits = []  # (added labels, removed labels) of each edit, in call order
+        self.outage = False  # True: every edit that removes a label fails, as in a GitHub outage
+
+    def edit(self, number, body=None, title=None, add=None, remove=None):
+        if remove and self.outage:
+            raise GitHubError("gh issue edit: HTTP 503")
+        self.edits.append((add or [], remove or []))
+        super().edit(number, body=body, title=title, add=add, remove=remove)
 
     def add_sub_issue(self, parent, child):
         self.sub_issues.setdefault(parent, []).append(child)
@@ -93,6 +102,21 @@ def test_stage_moves_one_stage_forward_with_a_comment(gh, tmp_path):
     assert gh.issues[5]["comments"] == ["YouTube: stage `research` -> `script`."]
 
 
+def test_stage_adds_the_new_stage_label_before_removing_the_old_one(gh, tmp_path):
+    video(gh, 5, stage="idea", comments=["YouTube: gate 1 approved."])
+    gh.issues[5]["labels"].append("needs:owner")
+    assert run(gh, tmp_path, "stage", "5", "research") == 0
+    assert gh.edits == [(["youtube-stage:research"], []), ([], ["youtube-stage:idea", "needs:owner"])]
+
+
+def test_stage_in_an_outage_leaves_two_stage_labels_never_none(gh, tmp_path):
+    video(gh, 5, stage="research")
+    gh.outage = True
+    assert run(gh, tmp_path, "stage", "5", "script") == 1
+    assert sorted(stage_of(gh, 5)) == ["youtube-stage:research", "youtube-stage:script"]
+    assert gh.issues[5]["comments"] == []
+
+
 @pytest.mark.parametrize(
     ("current", "target"),
     [("research", "demo"), ("script", "research"), ("script", "script"), ("research", "ready")],
@@ -121,6 +145,80 @@ def test_gate_approval_records_the_owners_yes_and_lets_the_video_pass(gh, tmp_pa
     assert "needs:owner" not in gh.issues[5]["labels"]
     assert run(gh, tmp_path, "stage", "5", "research") == 0
     assert stage_of(gh, 5) == ["youtube-stage:research"]
+
+
+# repair (AC15)
+
+MOVED = ["YouTube: gate 1 approved.", "YouTube: stage `idea` -> `research`."]
+
+
+def labelled(gh, number, stages, comments=MOVED):
+    video(gh, number, stage="idea", comments=comments)
+    gh.issues[number]["labels"] = [x for x in gh.issues[number]["labels"] if not x.startswith("youtube-stage:")]
+    gh.issues[number]["labels"] += [f"youtube-stage:{s}" for s in stages]
+
+
+def test_repair_sets_the_stage_label_on_a_video_left_with_none(gh, tmp_path):
+    labelled(gh, 5, [])
+    assert run(gh, tmp_path, "repair", "5", "research") == 0
+    assert stage_of(gh, 5) == ["youtube-stage:research"]
+    assert gh.issues[5]["comments"] == [*MOVED, "YouTube: stage repaired to `research`."]
+
+
+def test_repair_keeps_only_the_named_stage_adding_it_before_removing_the_others(gh, tmp_path):
+    labelled(gh, 5, ["research", "script"])
+    gh.issues[5]["labels"].append("needs:owner")
+    assert run(gh, tmp_path, "repair", "5", "script") == 0
+    assert stage_of(gh, 5) == ["youtube-stage:script"]
+    assert "needs:owner" not in gh.issues[5]["labels"]
+    assert gh.edits == [(["youtube-stage:script"], []), ([], ["youtube-stage:research", "needs:owner"])]
+    assert gh.issues[5]["comments"][-1] == "YouTube: stage repaired to `script`."
+
+
+def test_repair_back_to_the_recorded_stage_keeps_the_owners_wait(gh, tmp_path):
+    labelled(gh, 5, ["research", "script"])
+    gh.issues[5]["labels"].append("needs:owner")
+    assert run(gh, tmp_path, "repair", "5", "research") == 0
+    assert stage_of(gh, 5) == ["youtube-stage:research"]
+    assert "needs:owner" in gh.issues[5]["labels"]
+
+
+def test_repair_reads_the_stage_recorded_by_an_earlier_repair(gh, tmp_path):
+    labelled(gh, 5, [], comments=[*MOVED, "YouTube: stage repaired to `script`."])
+    assert run(gh, tmp_path, "repair", "5", "demo") == 0
+    assert stage_of(gh, 5) == ["youtube-stage:demo"]
+
+
+@pytest.mark.parametrize(
+    ("comments", "target"),
+    [
+        (MOVED, "demo"),  # skips script
+        (MOVED, "idea"),  # moves back
+        (["YouTube: filed for channel `example`; stage `idea`."], "research"),  # gate 1 not approved
+        ([], "research"),  # nothing recorded: the first stage, gate 1 not approved
+    ],
+)
+def test_repair_refuses_a_stage_that_stage_would_not_allow(gh, tmp_path, comments, target):
+    labelled(gh, 5, [], comments=comments)
+    assert run(gh, tmp_path, "repair", "5", target) == 3
+    assert stage_of(gh, 5) == []
+    assert gh.issues[5]["comments"] == comments
+
+
+def test_repair_refuses_a_video_with_exactly_one_stage_label_and_points_to_stage(gh, tmp_path, capsys):
+    video(gh, 5, stage="research")
+    assert run(gh, tmp_path, "repair", "5", "research") == 3
+    assert "'stage'" in capsys.readouterr().err
+    assert gh.edits == []
+    assert gh.issues[5]["comments"] == []
+
+
+def test_repair_rejects_an_unknown_stage_and_refuses_an_issue_that_is_not_a_video(gh, tmp_path):
+    labelled(gh, 5, [])
+    assert run(gh, tmp_path, "repair", "5", "publish") == 2
+    gh.add(6, labels=["kind:factory", "stage:build"])
+    assert run(gh, tmp_path, "repair", "6", "research") == 3
+    assert gh.edits == []
 
 
 # Gate 2 citations (AC17)
