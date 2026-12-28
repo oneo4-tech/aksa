@@ -25,7 +25,8 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
                       (research-video's evidence.py writes and checks it)
   hours N --stage STAGE --hours H [--date YYYY-MM-DD]
                       log the owner's hours on a stage (a dated "YouTube: hours" comment)
-                      and rebuild the body's Hours table, one running total per stage
+                      and rebuild the body's Hours table, one running total per stage;
+                      a failed table edit is retried once
   tracker N --issue M | --declined
                       record the video's feedback tracker, factory issue M collecting the
                       owner's review feedback, or the owner's no, in the body's Feedback
@@ -417,7 +418,10 @@ def cmd_hours(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) 
     sections = youtube_channel.style_sections(issue["body"])
     sections["Hours"] = hours_table(hour_entries([*issue["comments"], entry]), config)
     try:
-        gh.edit(args.number, body=render_body(sections))
+        try:
+            gh.edit(args.number, body=render_body(sections))
+        except GitHubError:  # one retry for a passing GitHub failure
+            gh.edit(args.number, body=render_body(sections))
     except GitHubError as error:
         raise GitHubError(f"hours logged, but the Hours table failed; the next entry rebuilds it: {error}") from error
     print(f"#{args.number}: {number(hours)} h at {args.stage} on {day}")
