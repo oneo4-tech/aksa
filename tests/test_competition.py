@@ -13,7 +13,9 @@ import youtube_channel as yc
 
 # A script serving one skill stays in the skill (components.md), outside the pytest pythonpath.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/content/scan-video-ideas/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/content/design-thumbnail/scripts"))
 import competition
+import thumbnail
 
 TODAY = datetime.date(2026, 10, 23)
 KEY = "fake-key-not-real"
@@ -52,6 +54,8 @@ CARD = {
     "scores": SCORES,
     "query": "AI generated unit tests mutation testing",
     "anchors": [["unit test"], ["ai", "llm"]],
+    "title_options": ["Your AI Wrote Checks, Not Tests", "Would a Tester Trust These AI Tests?"],
+    "thumbnail": {"layout": "face-off", "texts": ["Checks or tests?", "Trust these tests?"], "art": "a clay robot"},
 }
 
 TOPICAL = {
@@ -139,6 +143,19 @@ def test_card_missing_a_required_field_is_refused_naming_it(root, capsys, field)
         ("anchors", [[]]),
         ("scores", {**SCORES, "lens": 6}),
         ("scores", {k: v for k, v in SCORES.items() if k != "effort"}),
+        ("title_options", ["Your AI Wrote Checks, Not Tests"]),
+        ("title_options", ["Your AI Wrote Checks, Not Tests", "B?", "C?", "D?"]),
+        ("title_options", ["Another Title Entirely", "Would a Tester Trust These AI Tests?"]),
+        ("title_options", ["Your AI Wrote Checks, Not Tests", "x" * 61]),
+        ("title_options", ["Your AI Wrote Checks, Not Tests", "  "]),
+        ("thumbnail", "face-off"),
+        ("thumbnail", {"texts": ["Checks or tests?"]}),
+        ("thumbnail", {"layout": "collage", "texts": ["Checks or tests?"]}),
+        ("thumbnail", {"layout": "split", "texts": []}),
+        ("thumbnail", {"layout": "split", "texts": ["One?"]}),
+        ("thumbnail", {"layout": "split", "texts": ["Far too many words here?"]}),
+        ("thumbnail", {"layout": "split", "texts": ["Two words?", "Two words?", "Two words?", "Two words?"]}),
+        ("thumbnail", {"layout": "split", "texts": ["Two words?"], "art": " "}),
     ],
 )
 def test_card_with_an_invalid_field_is_refused_naming_it(root, capsys, field, value):
@@ -319,3 +336,61 @@ def test_markdown_says_when_no_past_video_is_close(root, capsys):
 
 def test_invalid_channel_is_refused(root, capsys):
     assert competition.main(["nochannel", str(write_card(root))], http=FakeYouTube(), root=root, today=TODAY) == 2
+
+
+def test_layouts_are_design_thumbnails_layouts():
+    assert competition.LAYOUTS == thumbnail.LAYOUTS
+
+
+def test_title_option_over_the_channels_title_max_is_refused(root, capsys):
+    path = root / ".projects/content/yt-example/channel.yaml"
+    path.write_text(yaml.safe_dump({**CHANNEL, "title_max": 32}))
+    assert run(root, write_card(root), FakeYouTube()) == 2
+    assert "title_options" in capsys.readouterr().err
+
+
+def test_card_without_art_is_accepted(root, capsys):
+    thumb = {"layout": "question", "texts": ["Trust these tests?"]}
+    card = write_card(root, {**CARD, "thumbnail": thumb})
+    assert run(root, card, FakeYouTube()) == 0
+    assert "Art" not in card.with_suffix(".md").read_text().split("## Thumbnail recommendation")[1]
+
+
+def test_markdown_lists_title_options_recommended_first_with_their_length(root, capsys):
+    options = ["Would a Tester Trust These AI Tests?", "Your AI Wrote Checks, Not Tests"]
+    card = write_card(root, {**CARD, "title_options": options})
+    assert run(root, card, FakeYouTube()) == 0
+    section = card.with_suffix(".md").read_text().split("## Title options")[1].split("\n## ")[0]
+    assert section.strip().splitlines() == [
+        "1. Your AI Wrote Checks, Not Tests (31, recommended)",
+        "2. Would a Tester Trust These AI Tests? (36)",
+    ]
+
+
+def test_markdown_shows_the_thumbnail_recommendation(root, capsys):
+    card = write_card(root)
+    assert run(root, card, FakeYouTube()) == 0
+    section = card.with_suffix(".md").read_text().split("## Thumbnail recommendation")[1].split("\n## ")[0]
+    assert section.strip().splitlines() == [
+        "- Layout: face-off",
+        '- Text options: "Checks or tests?" (recommended), "Trust these tests?"',
+        "- Art: a clay robot",
+    ]
+
+
+def test_past_videos_sharing_a_plural_es_word_are_listed(root, capsys):
+    # #112 AC4: "misses" names "miss", as render drops a plural es after s, x, z, ch, or sh.
+    past_card(root, 38, concept="A check that misses the bug", example="Pricing rules")
+    card = write_card(root, {**CARD, "concept": "Why the miss stays hidden", "example": "Dental clinic reminders"})
+    assert run(root, card, FakeYouTube()) == 0
+    assert "- #38: A check that misses the bug / Pricing rules" in card.with_suffix(".md").read_text()
+
+
+def test_past_videos_sharing_only_generic_words_are_not_listed(root, capsys):
+    # #112 AC4: never, cannot, human, agent, video, and code name no topic of their own.
+    past_card(root, 38, concept="An agent can never know the human need", example="Video code review")
+    card = write_card(
+        root, {**CARD, "concept": "Humans cannot trust agents that never ask", "example": "Videos about code"}
+    )
+    assert run(root, card, FakeYouTube()) == 0
+    assert "No past video shares a key word" in card.with_suffix(".md").read_text()

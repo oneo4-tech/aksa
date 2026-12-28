@@ -21,14 +21,23 @@ CARD is an idea card, a JSON file with these fields (REQUIRED):
   anchors          term groups, such as [["unit test"], ["ai", "llm"]]: a video is relevant
                    when each group has a term starting a word in its title or the first
                    400 characters of its description
+  title_options    2 or 3 titles from the tester's view, each at most channel.yaml title_max
+                   characters, title among them (the recommended one)
+  thumbnail        the thumbnail recommendation: layout (one of LAYOUTS, design-thumbnail's),
+                   texts (1 to 3 options of 2 to 4 words on one line, the first recommended),
+                   and optional art (the subject of a paid art candidate)
 
 It prints JSON (score, the closest relevant videos in search order with views,
 views per day, minutes, published date, title, channel, and url) and writes the
-card as Markdown next to CARD (CARD with .md), the brief for content_issue.py new.
+card as Markdown next to CARD (CARD with .md), the brief for content_issue.py new,
+ending with ## Title options (recommended first, each with its length) and
+## Thumbnail recommendation (layout, text options, and art when given).
 The Markdown also lists each past video of the channel (videos/<n>/idea-card.json in
 the workspace, other than CARD) whose concept or example shares a key word with the
 card's (KEY_LETTERS letters or more, not in STOP_WORDS, a plural or possessive s
-dropped), and names past cards without a concept or example, which are not compared.
+dropped, or a plural es after s, x, z, ch, or sh), and names past cards without a
+concept or example, which are not compared. Only the scored card needs title_options
+and thumbnail; past cards are read as they are.
 A card with a lens-named concept field (any field ending in RETIRED_SUFFIX) is refused,
 naming concept and example, which replace it.
 
@@ -73,7 +82,12 @@ MAX_SCORE = 5 * sum(WEIGHTS.values())
 PARK = 40
 
 TEXT = ["title", "pillar", "concept", "example", "claim", "tester_question", "proof", "hook", "query"]
-REQUIRED = TEXT + ["format", "sources", "risks", "scores", "anchors"]
+REQUIRED = TEXT + ["format", "sources", "risks", "scores", "anchors", "title_options", "thumbnail"]
+TITLE_OPTIONS = (2, 3)
+# design-thumbnail's thumbnail.LAYOUTS, copied as skills share no code; tests/test_competition.py keeps them equal.
+LAYOUTS = ["split", "big-subject", "spot-the-bug", "face-off", "question"]
+THUMBNAIL_TEXTS = (1, 3)
+THUMBNAIL_WORDS = (2, 4)
 # A concept field named for a testing school's lens, <lens>_concept, is retired (#93 item 3): refused, naming this.
 RETIRED_SUFFIX = "_concept"
 REPLACEMENT = "concept (the tester's mindset idea) and example (the example's domain)"
@@ -86,7 +100,10 @@ STOP_WORDS = {
     "more", "most", "only", "over", "same", "some", "than", "that", "their", "them", "then", "there",
     "they", "this", "what", "when", "where", "which", "while", "will", "with", "without", "your",
     "test", "testing", "tester",
+    # The channel's generic words (#112): every card uses them, so they name no topic.
+    "never", "always", "cannot", "could", "should", "would", "human", "agent", "video", "code",
 }  # fmt: skip
+PLURAL_ES = re.compile(r"(?:[sxz]|ch|sh)es$")  # as render-video's render.py
 
 Http = Callable[[str, dict], dict]
 
@@ -103,7 +120,40 @@ def _strings(value) -> bool:
     return isinstance(value, list) and bool(value) and all(isinstance(v, str) and v.strip() for v in value)
 
 
-def card_problems(card) -> list[str]:
+def _title_problems(card: dict, title_max: int) -> list[str]:
+    options = card["title_options"]
+    low, high = TITLE_OPTIONS
+    if not (_strings(options) and low <= len(options) <= high):
+        return [f"title_options: must be a list of {low} to {high} non-empty titles"]
+    problems = [
+        f"title_options: {option!r} is {len(option)} characters; at most {title_max}"
+        for option in options
+        if len(option) > title_max
+    ]
+    if card.get("title") not in options:
+        problems.append("title_options: must include the card's title, the recommended one")
+    return problems
+
+
+def _thumbnail_problems(thumb) -> list[str]:
+    if not isinstance(thumb, dict):
+        return ["thumbnail: must be an object with layout, texts, and optional art"]
+    problems = []
+    if thumb.get("layout") not in LAYOUTS:
+        problems.append(f"thumbnail.layout: must be one of {', '.join(LAYOUTS)}")
+    texts, (low, high), (fewest, most) = thumb.get("texts"), THUMBNAIL_TEXTS, THUMBNAIL_WORDS
+    if not (
+        _strings(texts)
+        and low <= len(texts) <= high
+        and all("\n" not in t and fewest <= len(t.split()) <= most for t in texts)
+    ):
+        problems.append(f"thumbnail.texts: must be {low} to {high} options of {fewest} to {most} words on one line")
+    if "art" in thumb and not (isinstance(thumb["art"], str) and thumb["art"].strip()):
+        problems.append("thumbnail.art: must be a non-empty subject when given")
+    return problems
+
+
+def card_problems(card, title_max: int) -> list[str]:
     """Every missing or invalid field of an idea card, as 'field: problem'."""
     if not isinstance(card, dict):
         return ["card: must be a JSON object"]
@@ -131,6 +181,10 @@ def card_problems(card) -> list[str]:
                 value = scores.get(factor)
                 if not (isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5):
                     problems.append(f"scores.{factor}: must be a whole number 1-5")
+    if "title_options" in card:
+        problems += _title_problems(card, title_max)
+    if "thumbnail" in card:
+        problems += _thumbnail_problems(card["thumbnail"])
     return problems
 
 
@@ -174,14 +228,18 @@ def closest(videos: list[dict], anchors: list[list[str]], today: datetime.date, 
 
 
 def key_words(text: str) -> set[str]:
-    """The words of text that name its topic: long enough, not a stop word, a plural or possessive s dropped."""
+    """The words of text that name its topic: long enough and not a stop word, each with its possible singulars,
+    a possessive 's or plural s (not ss) dropped, or a plural es after s, x, z, ch, or sh: misses names miss."""
     words = set()
     for word in re.findall(r"[a-z0-9]+(?:'s)?", text.lower()):
         word = word.removesuffix("'s")
+        forms = {word}
         if word.endswith("s") and not word.endswith("ss"):
-            word = word[:-1]
-        if len(word) >= KEY_LETTERS and word not in STOP_WORDS:
-            words.add(word)
+            forms.add(word[:-1])
+        if PLURAL_ES.search(word):
+            forms.add(word[:-2])
+        if not forms & STOP_WORDS:
+            words |= {form for form in forms if len(form) >= KEY_LETTERS}
     return words
 
 
@@ -266,6 +324,21 @@ def markdown(card: dict, result: dict) -> str:
         ]
     else:
         lines.append("No relevant videos found.")
+    options = [card["title"]] + [option for option in card["title_options"] if option != card["title"]]
+    thumb = card["thumbnail"]
+    texts = [f'"{text}"' for text in thumb["texts"]]
+    lines += [
+        "",
+        "## Title options",
+        "",
+        *(f"{i}. {option} ({len(option)}{', recommended' if i == 1 else ''})" for i, option in enumerate(options, 1)),
+        "",
+        "## Thumbnail recommendation",
+        "",
+        f"- Layout: {thumb['layout']}",
+        f"- Text options: {texts[0]} (recommended){''.join(', ' + t for t in texts[1:])}",
+        *([f"- Art: {thumb['art']}"] if "art" in thumb else []),
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -343,14 +416,14 @@ def cached_search(query: str, folder: Path, http: Http, today: datetime.date) ->
     return videos
 
 
-def read_card(path: Path) -> dict:
+def read_card(path: Path, title_max: int) -> dict:
     try:
         card = json.loads(path.read_text())
     except FileNotFoundError:
         raise BadInput(f"{path}: no such card") from None
     except json.JSONDecodeError as error:
         raise BadInput(f"{path}: not valid JSON ({error})") from None
-    if problems := card_problems(card):
+    if problems := card_problems(card, title_max):
         raise BadInput(f"idea card {path}:\n  " + "\n  ".join(problems))
     return card
 
@@ -382,8 +455,9 @@ def main(
     args = parser.parse_args(argv)
     today = today or datetime.date.today()
     try:
-        card = read_card(args.card)
-        workspace = youtube_channel.load(args.channel, root).workspace
+        channel = youtube_channel.load(args.channel, root)
+        card = read_card(args.card, channel.config["title_max"])
+        workspace = channel.workspace
         close, uncompared = close_videos(card, past_cards(workspace, args.card))
         videos = cached_search(card["query"], workspace / CACHE, http, today)
         result = {
