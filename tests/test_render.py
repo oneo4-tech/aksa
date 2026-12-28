@@ -687,6 +687,7 @@ def test_a_split_scene_shows_two_files_each_with_its_label_and_marks(tmp_path, f
     assert first["left"] | {"lines": None} == {
         "label": "The code",
         "file": "demo/discount.py",
+        "first": 1,
         "lines": None,
         "typing": 0,
         "rows": rows,
@@ -1359,3 +1360,51 @@ def test_render_refuses_a_layout_problem_naming_the_scene_and_time(tmp_path, fon
     text = "mark on line 3: no free space for its note; shorten the line or the note (write-video-script)"
     code, _, err = run(tmp_path, Fakes(layout={2: ({}, [{"at": 1.234, "text": text}])}), capsys)
     assert code == 2 and f"scene 2 at 1.23 s: {text}" in err, err
+
+
+WIDE = "".join(f"line_{n} = {n}\n" for n in range(1, 41))  # a 40-line demo file
+RANGED = {"kind": "code", "heading": "Look closer", "code": "demo/wide.py", "lines": [20, 29],
+          "marks": [{"line": 23, "note": "sets it", "at": "closer"}], "say": "Look closer at the code."}  # fmt: skip
+
+
+def ranged_plan(scene):
+    """render.plan of one scene showing demo/wide.py, heard as its say."""
+    script = {"type": "short", "scenes": [scene]}
+    return render.plan(script, [6.0], [said(scene["say"])], CONFIG, {"demo/wide.py": WIDE} | CODES, None)
+
+
+def test_a_code_scene_with_a_line_range_shows_only_those_lines_numbered_as_in_the_file():
+    # #106: a Short reusing a long-form demo shows a part of a wide file instead of a new compact demo folder.
+    cues = ranged_plan(RANGED)[0]["cues"]
+    assert cues["lines"] == WIDE.splitlines()[19:29] and cues["first"] == 20
+    assert [cue["line"] for cue in cues["focus"]] == [3]  # file line 23, the range's fourth line
+
+
+@pytest.mark.parametrize(
+    "scene, problem",
+    [
+        (RANGED | {"lines": [35, 41]}, "scene 1: lines: 35 to 41 is past the end of demo/wide.py (40 lines)"),
+        (RANGED | {"marks": [RANGED["marks"][0] | {"line": 30}]}, "scene 1: marks: line 30 is outside lines 20 to 29"),
+        (RANGED | {"marks": [RANGED["marks"][0] | {"line": 19}]}, "scene 1: marks: line 19 is outside lines 20 to 29"),
+    ],
+)
+def test_a_range_past_the_files_end_or_a_mark_outside_its_range_is_refused(scene, problem):
+    with pytest.raises(render.BadInput, match=re.escape(problem)):
+        ranged_plan(scene)
+
+
+def test_a_split_sides_line_range_shows_only_those_lines_and_refuses_a_mark_outside_it():
+    side = {"code": "demo/wide.py", "label": "The code", "lines": [5, 8]}
+    split = SPLIT | {"left": side | {"marks": [{"line": 6, "note": "n", "at": "code"}]}}
+    left = ranged_plan(split)[0]["cues"]["left"]
+    assert (left["lines"], left["first"], left["focus"][0]["line"]) == (WIDE.splitlines()[4:8], 5, 1)
+    with pytest.raises(render.BadInput, match="scene 1: marks: line 9 is outside lines 5 to 8"):
+        ranged_plan(SPLIT | {"left": side | {"marks": [{"line": 9, "note": "n", "at": "code"}]}})
+
+
+@pytest.mark.parametrize("lines", ["20-29", [20], [0, 5], [9, 3], [1, "5"], [True, 3], [1, 2, 3]])
+def test_a_malformed_line_range_is_refused_on_a_code_scene_and_a_split_side(lines):
+    side = {"code": "demo/wide.py", "label": "The code", "lines": lines}
+    script = {"type": "short", "scenes": [RANGED | {"lines": lines}, SPLIT | {"left": side}]}
+    problem = "lines: must be [first, last], line numbers from 1 with first <= last"
+    assert render.script_problems(script) == [f"scene 1: {problem}", f"scene 2: left: {problem}"]

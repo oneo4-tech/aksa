@@ -181,6 +181,7 @@ GEOMETRY = """() => {
   return {
     rows: rows.map(box),
     ends: rows.map(row => box(row.lastElementChild).right),
+    numbers: rows.map(row => row.querySelector('.ln').textContent),
     glow: box(document.querySelector('.glow')),
     arrow: box(arrows[arrows.length - 1]),
     view: box(document.getElementById('code')),
@@ -189,13 +190,14 @@ GEOMETRY = """() => {
 }"""
 
 
-def code_geometry(lines, line, kind="long-form", seconds=4.0, scene=2, at=3):
-    """Where the code scene puts its lines, focus band, and arrow once it has focused line, in page pixels."""
+def code_geometry(lines, line, kind="long-form", seconds=4.0, scene=2, at=3, span=None):
+    """Where the code scene puts its lines (only span's, when given), focus band, and arrow once it has focused
+    line, in page pixels."""
     from playwright.sync_api import sync_playwright
 
     size = render.SIZES[kind]
     cues = render.scene_cues(
-        {"kind": "code", "heading": "H", "code": "demo/x.py"},
+        {"kind": "code", "heading": "H", "code": "demo/x.py"} | ({"lines": span} if span else {}),
         scene,
         said("H"),
         seconds - render.LEAD - render.TAIL,
@@ -204,7 +206,9 @@ def code_geometry(lines, line, kind="long-form", seconds=4.0, scene=2, at=3):
         "\n".join(lines),
     )
     focus = [{"line": line, "at": 1.5}]
-    cues["focus"] = [cue | {"top": top} for cue, top in zip(focus, render.scroll_tops(len(lines), focus, cues["rows"]))]
+    cues["focus"] = [
+        cue | {"top": top} for cue, top in zip(focus, render.scroll_tops(len(cues["lines"]), focus, cues["rows"]))
+    ]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="chrome", args=render.CHROME_ARGS)
         try:
@@ -246,6 +250,13 @@ def test_a_focus_on_the_last_line_of_a_long_file_is_inside_the_visible_panel(too
     shown = [row for row in geometry["rows"] if view["top"] <= row["top"] and row["bottom"] <= view["bottom"]]
     assert len(shown) == render.ROWS[render.SIZES[kind]]
     assert abs(centre(geometry["arrow"]) - centre(line)) <= 1
+
+
+def test_a_line_range_numbers_its_lines_as_in_the_file(tools):
+    # #106: a Short shows part of a wide long-form demo file; its numbers still match the file.
+    lines = [f"value_{i} = {i}" for i in range(1, 31)]
+    geometry = code_geometry(lines, 0, span=[20, 24])
+    assert geometry["numbers"] == ["20", "21", "22", "23", "24"]
 
 
 @pytest.mark.parametrize("scene, whole", [(1, True), (2, False)])

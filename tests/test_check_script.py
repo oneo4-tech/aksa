@@ -1367,3 +1367,41 @@ def test_a_last_scene_thanking_the_viewer_passes_inside_the_cta_limits(tmp_path,
     files(tmp_path, data)
     code, _, err = run(tmp_path, capsys)
     assert (code, err) == (0, "")
+
+
+RIGHT = SPLIT["right"]  # its mark is on file line 4
+
+
+def test_a_code_scene_and_a_split_side_may_show_a_line_range_holding_their_marks(tmp_path, capsys):
+    # #106: a Short reusing a long-form demo shows part of a wide file instead of a new compact demo folder.
+    ranged = {"kind": "code", "heading": "Bug one", "code": "tests/test_checkout.py", "lines": [3, 9],
+              "marks": [{"line": 5, "note": "patches the function under test", "at": "break"}], "say": SAY,
+              "claims": []}  # fmt: skip
+    files(tmp_path, script([split(right=RIGHT | {"lines": [4, 4]}), ranged, FIX, KIT, CLOSE]))
+    code, _, err = run(tmp_path, capsys)
+    assert (code, err) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("data", "problem"),
+    [
+        (script([scene(lines=[1, 3])]), "scene 1: lines: only code scenes and split sides have a line range"),
+        (script([split(lines=[1, 3])]), "scene 1: lines: a split's line ranges go inside its left or right side"),
+        *[
+            (
+                script([split(right=RIGHT | {"lines": lines})]),
+                "scene 1: right: lines: must be [first, last], line numbers from 1 with first <= last",
+            )
+            for lines in [[], [3], [0, 4], [5, 4], [1, 2, 3], ["1", 4], [True, 4], "1-4", 4]
+        ],
+        (script([split(right=RIGHT | {"lines": [5, 9]})]), "scene 1: right: marks: line 4 is outside lines 5 to 9"),
+        (
+            script([split(left={"code": "c.py", "label": "L", "lines": [1, 3]}, right=RIGHT | {"lines": [1, 3]})]),
+            "scene 1: right: marks: line 4 is outside lines 1 to 3",
+        ),
+    ],
+)
+def test_a_misplaced_or_malformed_line_range_or_a_mark_outside_it_exits_2(tmp_path, capsys, data, problem):
+    files(tmp_path, data)
+    code, _, err = run(tmp_path, capsys)
+    assert code == 2 and problem in err, err

@@ -28,12 +28,14 @@ at words (a code view typing in or shown whole, a repo or kit card, a split's ho
 split panels, a link whose word is unheard), are listed as frame. A terminal scene played from a
 recording is listed as recording, timed by its tape.
 
-Scene kinds and their fields (marks, link_at, takeaways_at, a kit file's at optional; lines counted from 1):
+Scene kinds and their fields (lines, marks, link_at, takeaways_at, a kit file's at optional; lines counted from 1):
 
   title, points, terminal  visual: title words, point lines, or terminal lines
-  code     code: a demo file; marks: [{"line": 7, "note": "patches the unit", "at": "patch"}]
-  split    left, right: {"code": "demo/checkout.py", "label": "The code", "marks": [...]}, marks
-           inside their side; hook (optional, 2 to 8 words): "This test has never failed"
+  code     code: a demo file; lines: [20, 29], the file's lines shown (first and last, inclusive; absent, all),
+           numbered as in the file; marks: [{"line": 7, "note": "patches the unit", "at": "patch"}], file line
+           numbers inside lines
+  split    left, right: {"code": "demo/checkout.py", "label": "The code", "lines": [...], "marks": [...]}, lines
+           and marks inside their side; hook (optional, 2 to 8 words): "This test has never failed"
   compare  left, right: {"heading": "Checking", "items": ["...", "`assert x == 1`"]}
   kit      "Take it to your agent" on the repo scene's GitHub card: repo: "oneo4-tech/testlab-demos";
            path: "38-ai-test-mutation/ai-kit"; files: [{"path": "AGENTS.md", "use": "Paste into your
@@ -138,7 +140,8 @@ visual.
 Needs Google Chrome, ffmpeg, ffprobe, whisper-cli with its model, and the fonts (README, Setup).
 
 Exit codes: 0 every scene rendered, 1 a tool or file error, 2 bad input (an invalid script
-or channel (youtube_channel.load refuses a missing background image or an invalid opacity or fit), a missing narration or demo file, a terminal clip longer than its scene, an item or heading whose
+or channel (youtube_channel.load refuses a missing background image or an invalid opacity or fit), a missing narration or demo file, a line range past its file's end or a mark outside the
+range or file, a terminal clip longer than its scene, an item or heading whose
 words are never heard, a scene with nothing to show within BLANK_MAX seconds, or an element cued before its
 own words are heard, or a layout with text over text or code).
 """
@@ -578,14 +581,14 @@ def scene_cues(scene: dict, index: int, words: list[dict], narration: float, siz
         for side, enter in zip(SIDES, enters):
             spec = scene[side]
             view = code_view(spec["code"], code[side], spec.get("marks") or [], words, narration,
-                             rows=SPLIT_ROWS[tuple(size)], typed=False, scene=index)  # fmt: skip
+                             rows=SPLIT_ROWS[tuple(size)], typed=False, scene=index, span=spec.get("lines"))  # fmt: skip
             panel = {} if enter is None else {"at": max(enter["at"], hook), "heard": enter["heard"]}
             view["focus"] = [cue | {"at": max(cue["at"], panel.get("at", 0), hook)} for cue in view["focus"]]
             cues[side] = {"label": spec["label"]} | view | panel
         return cues
     if scene["kind"] == "code":
         return cues | code_view(scene["code"], code, scene.get("marks"), words, narration, rows=ROWS[tuple(size)],
-                                typed=index != 1, scene=index)  # fmt: skip
+                                typed=index != 1, scene=index, span=scene.get("lines"))  # fmt: skip
     return cues | {"items": cue_times(items(scene), words)}
 
 
@@ -597,21 +600,29 @@ def split_hook(scene: dict, words: list[dict]) -> float:
     return round(min(end, HOOK_MAX), 3)
 
 
-def code_view(name, code, marks, words, narration, rows, typed, scene) -> dict:
-    """A code view's cues: the file's lines, how long typing takes (0: whole from the first frame), the rows in
-    view, and each focus with the view's top line; marks, when given (a list, even empty), replace the
-    word-driven focus."""
+def code_view(name, code, marks, words, narration, rows, typed, scene, span=None) -> dict:
+    """A code view's cues: the file's lines (only span's, [first, last] counted from 1, when given) with the first
+    one's number, how long typing takes (0: whole from the first frame), the rows in view, and each focus with the
+    view's top line; marks, when given (a list, even empty), replace the word-driven focus."""
     lines = code.expandtabs(4).rstrip("\n").splitlines()
-    typing = min(sum(len(line) for line in lines) * TYPE_PER_CHAR, narration * TYPE_SHARE, TYPE_MAX) if typed else 0
-    typing = round(typing, 3)
+    first, last = span or (1, len(lines))
+    if last > len(lines):
+        raise BadInput(f"scene {scene}: lines: {first} to {last} is past the end of {name} ({len(lines)} lines)")
     if past := [m["line"] for m in marks or [] if m["line"] > len(lines)]:
         raise BadInput(f"scene {scene}: marks: line {past[0]} is past the end of {name} ({len(lines)} lines)")
+    if outside := [m["line"] for m in marks or [] if not first <= m["line"] <= last]:
+        raise BadInput(f"scene {scene}: marks: line {outside[0]} is outside lines {first} to {last}")
+    lines = lines[first - 1 : last]
+    marks = None if marks is None else [m | {"line": m["line"] - first + 1} for m in marks]
+    typing = min(sum(len(line) for line in lines) * TYPE_PER_CHAR, narration * TYPE_SHARE, TYPE_MAX) if typed else 0
+    typing = round(typing, 3)
     focus = focus_cues(lines, words) if marks is None else mark_cues(marks, words)
     # No band, arrow, or note before the code is whole: typing ends at LEAD + typing.
     focus = [cue | {"at": round(max(cue["at"], LEAD + typing), 3)} for cue in focus]
     tops = scroll_tops(len(lines), focus, rows)
     return {
         "file": name,
+        "first": first,
         "lines": lines,
         "typing": typing,
         "rows": rows,
@@ -952,7 +963,7 @@ def script_problems(script) -> list[str]:
             if not _text(scene.get(field)):
                 problems.append(f"scene {index}: {field}: must be a non-empty string")
         if scene["kind"] == "code":
-            problems += [f"scene {index}: {p}" for p in mark_problems(scene)]
+            problems += [f"scene {index}: {p}" for p in range_problems(scene) + mark_problems(scene)]
         if scene["kind"] == "split":
             problems += [f"scene {index}: {p}" for p in split_problems(scene)]
             hook = scene.get("hook")
@@ -1010,7 +1021,7 @@ def split_problems(scene: dict) -> list[str]:
             problems.append(f"{side}: must be an object of code, label, and optional marks")
             continue
         problems += [f"{side}: {f}: must be a non-empty string" for f in ["code", "label"] if not _text(spec.get(f))]
-        problems += [f"{side}: {p}" for p in mark_problems(spec)]
+        problems += [f"{side}: {p}" for p in range_problems(spec) + mark_problems(spec)]
     return problems
 
 
@@ -1034,6 +1045,19 @@ def _texts(value) -> bool:
 
 def _text(value) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def range_problems(holder: dict) -> list[str]:
+    """What is wrong with the optional line range of a code scene or split side: [first, last], from 1."""
+    span = holder.get("lines", [1, 1])
+    if (
+        isinstance(span, list)
+        and len(span) == 2
+        and all(type(n) is int and n >= 1 for n in span)
+        and span[0] <= span[1]
+    ):
+        return []
+    return ["lines: must be [first, last], line numbers from 1 with first <= last"]
 
 
 def mark_problems(holder: dict, where: str = "marks") -> list[str]:

@@ -27,14 +27,17 @@ Reads videos/<N>/script.json in the channel workspace, written by write-video-sc
               the steps it narrates; absent, every step (build-video-demo's record.py drops the others)
     code
       code    the demo file shown, such as demo/checkout.py
+      lines   optional: [first, last], the file's lines shown, counted from 1 and inclusive, such as
+              [20, 29]; numbered as in the file; absent, the whole file. A Short reusing a long-form
+              demo shows a wide file's part this way
       marks   optional: the lines the narration names, [{"line": N, "note": "short label",
-              "at": "word"}], N counted from 1; the renderer highlights line N with its note when
-              say reaches the word at
+              "at": "word"}], N the file's line number, from 1 and inside lines; the renderer
+              highlights line N with its note when say reaches the word at
     split     the code under test and its tests side by side, the cold open of a code challenge:
       left    {"code": "demo/checkout.py", "label": "The code"}
       right   {"code": "tests/test_checkout.py", "label": "The tests"}
-      marks   optional, inside each side ({"code", "label", "marks"}), as for code; render.py
-              reads them there
+      lines, marks  optional, inside each side ({"code", "label", "lines", "marks"}), as for code;
+              render.py reads them there
       hook    optional in a long-form, required in a Short: HOOK_WORDS (2-8) words of curiosity,
               such as "This test has never failed", shown large and said in say's first sentence
     compare   two named things side by side, such as testing versus checking:
@@ -300,17 +303,22 @@ def _lines(value, least: int = 1) -> bool:
 
 
 def shown_problems(scene: dict) -> list[str]:
-    """Missing or invalid fields of what a split, compare, or kit scene shows, and of marks and steps."""
+    """Missing or invalid fields of what a split, compare, or kit scene shows, and of marks, line ranges, and
+    steps."""
     kind, problems = scene.get("kind"), []
     if kind == "split":
         for side in SIDES:
             part = scene.get(side)
             if not (isinstance(part, dict) and _text(part.get("code")) and _text(part.get("label"))):
                 problems.append(f"{side}: must be {{code, label}}, the file shown and its label")
-            elif "marks" in part and not (isinstance(part["marks"], list) and all(map(_mark_ok, part["marks"]))):
+            elif not _marks_ok(part):
                 problems.append(f'{side}: marks: each must be {{"line": N from 1, "note": text, "at": word}}')
+            else:
+                problems += [f"{side}: {p}" for p in _range_problems(part)]
         if "marks" in scene:
             problems.append("marks: a split's marks go inside its left or right side")
+        if "lines" in scene:
+            problems.append("lines: a split's line ranges go inside its left or right side")
     if kind == "compare":
         for side in SIDES:
             part = scene.get(side)
@@ -371,9 +379,36 @@ def shown_problems(scene: dict) -> list[str]:
     if "marks" in scene and kind != "split":
         if kind != "code":
             problems.append("marks: only code and split scenes have marks")
-        elif not (isinstance(scene["marks"], list) and all(map(_mark_ok, scene["marks"]))):
+        elif not _marks_ok(scene):
             problems.append('marks: each must be {"line": N from 1, "note": text, "at": word}')
+    if "lines" in scene and kind not in ("code", "split"):
+        problems.append("lines: only code scenes and split sides have a line range")
+    if kind == "code" and _marks_ok(scene):
+        problems += _range_problems(scene)
     return problems
+
+
+def _range_problems(holder: dict) -> list[str]:
+    """What is wrong with the optional line range of a code scene or split side, whose marks are well formed: not
+    [first, last] from 1, or a mark outside it."""
+    if "lines" not in holder:
+        return []
+    span = holder["lines"]
+    if not (
+        isinstance(span, list)
+        and len(span) == 2
+        and all(type(n) is int and n >= 1 for n in span)
+        and span[0] <= span[1]
+    ):
+        return ["lines: must be [first, last], line numbers from 1 with first <= last"]
+    first, last = span
+    outside = [mark["line"] for mark in holder.get("marks", []) if not first <= mark["line"] <= last]
+    return [f"marks: line {outside[0]} is outside lines {first} to {last}"] if outside else []
+
+
+def _marks_ok(holder: dict) -> bool:
+    marks = holder.get("marks", [])
+    return isinstance(marks, list) and all(map(_mark_ok, marks))
 
 
 def _repo_problems(scene: dict) -> list[str]:
