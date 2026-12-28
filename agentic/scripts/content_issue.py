@@ -7,7 +7,12 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
                       file a video at stage idea and create its videos/<issue-number>/ folder;
                       a Short cut from long-form N is its sub-issue (--parent), and an
                       independent Short is standalone, linking long-form N (--related)
-  stage N STAGE       move a video to its next stage, with a YouTube: comment
+  stage N STAGE       move a video to its next stage, with a YouTube: comment; adds the new
+                      stage label before removing the old, so an outage leaves two, never none
+  repair N STAGE      set the one stage label of a video left with none or several: STAGE is
+                      added, every other youtube-stage label removed, with a "YouTube: stage
+                      repaired to" comment; STAGE must be the stage the comments last recorded
+                      or one 'stage' would allow from it; refused for a video with one label
   status [N] [--channel CHANNEL]
                       JSON for one video (stage, next stage, open gate, links, folder), or
                       the queue of open videos, those waiting for the owner first
@@ -41,9 +46,9 @@ researched script and demo plan, gate 3 the final video. The Hours section is
 written only by this script, like the Feedback tracker section.
 
 Exit codes: 0 done, 1 GitHub, config, or file error, 2 bad input or an invalid
-channel, 3 refused (a move the stages or gates do not allow, gate 2 with a claim
-not found, a Short's link to anything but a long-form video of its channel, or a
-tracker that is not a factory issue).
+channel, 3 refused (a move the stages or gates do not allow, a repair of a video
+with one stage label, gate 2 with a claim not found, a Short's link to anything
+but a long-form video of its channel, or a tracker that is not a factory issue).
 """
 
 import argparse
@@ -76,6 +81,10 @@ APPROVED = re.compile(r"YouTube: gate (\d+) approved\.")
 FILED = re.compile(r"YouTube: filed for channel `([a-z0-9-]+)`")
 PARENT = re.compile(r"^Cut from long-form #(\d+)\.$", re.MULTILINE)
 RELATED = re.compile(r"^Related long-form: #(\d+)\.$", re.MULTILINE)
+# The stage each state comment leaves the video at: a filed video, a move, or a repair.
+RECORDED = re.compile(
+    r"YouTube: (?:filed for channel `[a-z0-9-]+`; stage `([a-z]+)`|stage `[a-z]+` -> `([a-z]+)`|stage repaired to `([a-z]+)`)\."
+)
 HOURS = re.compile(r"YouTube: hours `([a-z-]+)` \+(\d+(?:\.\d+)?) on (\d{4}-\d{2}-\d{2})\.")
 TRACKER = "Feedback tracker"
 TRACKED = re.compile(r"Owner feedback tracked in #(\d+)\.")
@@ -211,6 +220,12 @@ def check_move(current: str, target: str, approved: list[int], config: Config) -
             )
 
 
+def recorded_stage(comments: list[str], config: Config) -> str:
+    """The stage the script's last state comment left the video at; the first stage when none."""
+    found = [next(filter(None, m.groups())) for c in comments if (m := RECORDED.fullmatch(c.strip()))]
+    return found[-1] if found else config.stages[0]
+
+
 # Commands
 
 
@@ -334,9 +349,41 @@ def cmd_stage(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) 
     check_move(current, args.stage, approved_gates(issue["comments"]), config)
     # A video moves only once the owner has answered, so a move also ends any wait for the owner.
     remove = [f"youtube-stage:{current}"] + ([OWNER] if OWNER in issue["labels"] else [])
-    gh.edit(args.number, add=[f"youtube-stage:{args.stage}"], remove=remove)
+    # Add before remove, so an outage between the two leaves two stage labels, never none.
+    gh.edit(args.number, add=[f"youtube-stage:{args.stage}"])
+    try:
+        gh.edit(args.number, remove=remove)
+    except GitHubError as error:
+        raise GitHubError(
+            f"youtube-stage:{args.stage} added, but removing youtube-stage:{current} failed; "
+            f"run 'repair {args.number} {args.stage}': {error}"
+        ) from error
     gh.comment(args.number, f"YouTube: stage `{current}` -> `{args.stage}`.")
     print(f"#{args.number}: {current} -> {args.stage}")
+    return 0
+
+
+def cmd_repair(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) -> int:
+    issue = gh.issue(args.number)
+    if KIND not in issue["labels"]:
+        raise Refused(f"#{args.number} is not a content issue; file it with 'new'")
+    if args.stage not in config.stages:
+        raise BadInput(f"unknown stage {args.stage!r}; the stages are {', '.join(config.stages)}")
+    stages = family(issue["labels"], "youtube-stage")
+    if len(stages) == 1:
+        raise Refused(f"#{args.number} has one stage label, youtube-stage:{stages[0]}; move it with 'stage'")
+    # Allow the stage the comments last recorded, or what 'stage' would allow from it: no gate is skipped.
+    recorded = recorded_stage(issue["comments"], config)
+    if args.stage != recorded:
+        check_move(recorded, args.stage, approved_gates(issue["comments"]), config)
+    # Like 'stage': add before remove, and a move ends any wait for the owner.
+    moved = args.stage != recorded and OWNER in issue["labels"]
+    remove = [f"youtube-stage:{s}" for s in stages if s != args.stage] + ([OWNER] if moved else [])
+    gh.edit(args.number, add=[f"youtube-stage:{args.stage}"])
+    if remove:
+        gh.edit(args.number, remove=remove)
+    gh.comment(args.number, f"YouTube: stage repaired to `{args.stage}`.")
+    print(f"#{args.number}: stage repaired to {args.stage}")
     return 0
 
 
@@ -511,6 +558,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("number", type=int)
     p.add_argument("stage")
 
+    p = commands.add_parser("repair", help="set the one stage label of a video left with none or several")
+    p.add_argument("number", type=int)
+    p.add_argument("stage")
+
     p = commands.add_parser("gate", help="ask the owner at a gate, or record the owner's yes")
     p.add_argument("number", type=int)
     p.add_argument("gate", type=int)
@@ -543,6 +594,7 @@ def parser() -> argparse.ArgumentParser:
 COMMANDS = {
     "new": cmd_new,
     "stage": cmd_stage,
+    "repair": cmd_repair,
     "gate": cmd_gate,
     "hours": cmd_hours,
     "tracker": cmd_tracker,
