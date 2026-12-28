@@ -22,29 +22,32 @@ that order, and the K-th is the Short's K-th terminal scene; N is the Short, so 
 script.json and narration time them and its folder receives demo-K.mp4, replacing the long-form
 clips cut.py copied. Everything else, the timing and its refusals, is as for a long-form.
 
-Narration timing: when narrate-video has written videos/<N>/narration/NN.wav for a terminal
-scene (NN its scene number), its section is timed from the narration, as render-video plays it
-(the narration starting LEAD seconds into the clip). The wav is transcribed with render-video's
-whisper; each "# comment" step (a Type line typing "# ...", up to the next one) is cued at the
-leading key word of its comment heard after the step before's, else at another of its key words,
-as render cues an item (its possessive or plural names it too); the step starts at the start of
-the sentence holding that word. The
-section's tape gets a leading Sleep and each step's last Sleep (added when the step ends without
-one) set so each step starts at its time from the clip's start, which is the shared part's last
-Show: typing takes the tape's TypingSpeed (VHS's 50ms default) a character or key press, the
-command runs inside the step's last Sleep, and VHS's clip runs VHS_RATE clip seconds a tape second,
-so each step's clip time is divided by it. The last step's Sleep holds to the scene's length
-(LEAD + narration + TAIL, whole frames) of tape, unscaled, so the clip ends a little short of the
-scene (render holds its last frame). A scene without narration records as written.
+Chosen steps: a terminal scene's optional "steps" in script.json, the 1-based "# comment" step numbers of its section
+in order (a cut Short whose narration compresses a section names the steps it narrates), keeps only those steps; the
+others' lines are dropped from its tape, narrated or not, and the lines before the first step stay.
 
-Prints each recording written. Exit codes: 0 every section recorded, 1 vhs or whisper-cli
-missing or failing or a file error, 2 bad input (an invalid channel, a missing or invalid
-script.json, demo.json, demo.tape, or narration wav, a tape without exactly one Output line
-before the first marker, a narrated section without a "# comment" step, or demo.json sections
-not a non-empty list of the tape's section numbers, naming the bad one), 3 refused: the tape's
-section count, or a cut Short's named section count, differs from the script's terminal scenes
-(naming both counts), a narrated step's comment is unheard (naming the scene and the comment),
-or a step or the scene's end comes before the tape can reach it.
+Narration timing: when narrate-video has written videos/<N>/narration/NN.wav for a terminal scene (NN its scene
+number), its section is timed from the narration, as render-video plays it (the narration starting LEAD seconds into
+the clip). The wav is transcribed with render-video's whisper; each "# comment" step (a Type line typing "# ...", up
+to the next one) is cued at the leading key word of its comment heard after the step before's, else at another of
+its key words, as render cues an item (its possessive or plural names it too); the step starts at the start of the
+sentence holding that word. The section's tape gets a leading Sleep and each step's last Sleep (added when the step
+ends without one) set so each step starts at its time from the clip's start, which is the shared part's last Show:
+typing takes the tape's TypingSpeed (VHS's 50ms default) a character or key press, the command runs inside the
+step's last Sleep, and VHS's clip runs VHS_RATE clip seconds a tape second, so each step's clip time is divided by
+it. Hidden tape (a Hide line to the next Show) is no clip time: VHS records nothing then. A step's last Sleep
+followed only by a hidden block, comments, or blank lines is replaced by the timed Sleep, not added to it, and the
+hidden block plays after it. The last step's Sleep holds to the scene's length (LEAD + narration + TAIL, whole
+frames) of tape, unscaled, so the clip ends a little short of the scene (render holds its last frame). A scene
+without narration records as written.
+
+Prints each recording written. Exit codes: 0 every section recorded, 1 vhs or whisper-cli missing or failing or a
+file error, 2 bad input (an invalid channel, a missing or invalid script.json, demo.json, demo.tape, or narration
+wav, a tape without exactly one Output line before the first marker, a narrated section without a "# comment" step,
+or demo.json sections not a non-empty list of the tape's section numbers, naming the bad one, or a terminal scene's
+steps naming a step not in its section), 3 refused: the tape's section count, or a cut Short's named section count,
+differs from the script's terminal scenes (naming both counts), a narrated step's comment is unheard (naming the
+scene and the comment), or a step or the scene's end comes before the tape can reach it.
 """
 
 import argparse
@@ -124,11 +127,15 @@ def seconds(duration: str) -> float:
 
 
 def played(lines: list[str], speed: float) -> float:
-    """How long VHS takes over lines: each typed character and key press one tick of speed (or its @ speed), and
-    each Sleep its length; settings, comments, and anything else none."""
-    total = 0.0
+    """How long VHS's clip shows of lines: each typed character and key press one tick of speed (or its @ speed),
+    and each Sleep its length; settings, comments, hidden lines (a Hide line to the next Show), and anything else
+    none."""
+    total, hidden = 0.0, False
     for line in lines:
-        if line.strip().startswith(("#", "Set ", "Output ")):
+        if line.strip() in ("Hide", "Show"):
+            hidden = line.strip() == "Hide"
+            continue
+        if hidden or line.strip().startswith(("#", "Set ", "Output ")):
             continue
         for command in COMMAND.finditer(line):
             if command["sleep"]:
@@ -139,6 +146,25 @@ def played(lines: list[str], speed: float) -> float:
                 tick = seconds(command["key_speed"]) if command["key_speed"] else speed
                 total += int(command["count"] or 1) * tick
     return total
+
+
+def tail_split(step: list[str]) -> tuple[list[str], list[str]]:
+    """A step's body without its trailing Sleep, and its tail: the hidden blocks, comments, and blank lines that
+    end it (blank lines dropped), which play after the timed Sleep that replaces the trailing one."""
+    end = len(step)
+    while end:
+        line = step[end - 1].strip()
+        if line == "Show":
+            hide = next((j for j in range(end - 2, -1, -1) if step[j].strip() == "Hide"), None)
+            if hide is None:
+                break
+            end = hide
+        elif not line or line.startswith("#"):
+            end -= 1
+        else:
+            break
+    tail = [line for line in step[end:] if line.strip()]
+    return (step[: end - 1] if end and SLEEP.fullmatch(step[end - 1].strip()) else step[:end]), tail
 
 
 def sentence_split(text: str) -> list[str]:
@@ -182,6 +208,7 @@ def narrated(shared: list[str], section: list[str], scene: int, words: list[dict
     comments = [STEP.match(step[0].strip())[2] for step in steps]
     starts = step_starts(comments, words, scene) + [length]
     out, at = section[: marks[0]], played(shared[shows[-1] + 1 if shows else 0 :] + section[: marks[0]], speed)
+    tail: list[str] = []
     for k, start in enumerate(starts):
         tape = start / VHS_RATE if k < len(steps) else start
         if tape < at:
@@ -191,12 +218,9 @@ def narrated(shared: list[str], section: list[str], scene: int, words: list[dict
                 f"scene {scene}: {what} at {start:.2f} s but the tape reaches it at {reached:.2f} s; give the"
                 " narration before it more time or shorten the step before it"
             )
-        out.append(f"Sleep {round((tape - at) * 1000)}ms")
+        out += [f"Sleep {round((tape - at) * 1000)}ms", *tail]
         if k < len(steps):
-            step = steps[k]
-            while not step[-1].strip():
-                step = step[:-1]
-            body = step[:-1] if SLEEP.fullmatch(step[-1].strip()) else step
+            body, tail = tail_split(steps[k])
             out += body
             at = tape + played(body, speed)
     return out
@@ -224,6 +248,22 @@ def sections_of(tape: str, terminals: int, named: object = None) -> tuple[list[s
             " terminal scene for each long-form scene the Short cut (plan-shorts)"
         )
     return shared, [sections[k - 1] for k in named]
+
+
+def chosen(section: list[str], steps: object, scene: int) -> list[str]:
+    """The section keeping only steps, its 1-based "# comment" step numbers in order (the lines before its first step
+    kept too), or as written when steps is None; bad input naming a step not in the section."""
+    if steps is None:
+        return section
+    marks = [i for i, line in enumerate(section) if STEP.match(line.strip())]
+    bounds = list(zip(marks, marks[1:] + [len(section)]))
+    for n in steps if isinstance(steps, list) and steps else [steps]:
+        if type(n) is not int or not 1 <= n <= len(marks):
+            raise BadInput(
+                f"script.json: scene {scene}: steps: {n!r} is not one of its tape section's {len(marks)} '# comment'"
+                " steps; number them from 1 in the section (check_script.py)"
+            )
+    return section[: marks[0]] + [line for n in steps for line in section[slice(*bounds[n - 1])]]
 
 
 def section_tapes(shared: list[str], sections: list[list[str]], narrations: list[tuple | None]) -> list[str]:
@@ -290,6 +330,7 @@ def record(channel: str, number: int, root: Path, run: Vhs, transcribe: Transcri
     except FileNotFoundError:
         raise BadInput(f"{folder / 'demo.tape'}: missing; build-video-demo writes it") from None
     shared, sections = sections_of(tape, len(terminals), entry.get("sections"))
+    sections = [chosen(section, scenes[i - 1].get("steps"), i) for section, i in zip(sections, terminals)]
     narrations = [narration(video, scene, transcribe) for scene in terminals]
     tapes, written = section_tapes(shared, sections, narrations), []
     with tempfile.TemporaryDirectory() as scratch:

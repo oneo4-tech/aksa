@@ -35,12 +35,14 @@ TERMINAL = {"kind": "terminal", "heading": "Run it", "visual": "$ ./demo/mutate.
 POINTS = {"kind": "points", "heading": "Why", "visual": "a\nb", "say": "S"}
 
 
-def demo(root, tape=TAPE, terminals=3, sections=None):
-    """The video's script and demo record (naming the tape sections a cut Short uses, when given), and the demo folder
-    holding its tape; returns (video, folder)."""
+def demo(root, tape=TAPE, terminals=3, sections=None, steps=None):
+    """The video's script (the first terminal scene keeping only steps, when given) and demo record (naming the tape
+    sections a cut Short uses, when given), and the demo folder holding its tape; returns (video, folder)."""
     video = workspace(root) / "videos" / str(NUMBER)
     video.mkdir(parents=True)
     scenes = [POINTS] + [TERMINAL] * terminals
+    if steps is not None:
+        scenes[1] = TERMINAL | {"steps": steps}
     (video / "script.json").write_text(json.dumps({"type": "long-form", "scenes": scenes}))
     entry = {"folder": FOLDER, "link": "https://x", "pushed": False}
     (video / "demo.json").write_text(json.dumps(entry if sections is None else {**entry, "sections": sections}))
@@ -182,6 +184,29 @@ def timed_narrated(k):
     return head + f"Sleep {sleeps[0]}ms\n" + narrated
 
 
+# A hidden block (Hide ... Show), such as a restore after a mutation: VHS records nothing while hidden.
+HIDDEN = 'Hide\nType "git checkout -- demo" Enter\nSleep 300ms\nShow\n'
+
+
+@pytest.mark.parametrize(
+    ("after", "timed", "block", "shown"),
+    [
+        ("Sleep 800ms\n", "Sleep 800ms\n", HIDDEN, HIDDEN),  # inside a step: no clip time
+        # A step's trailing Sleep before a hidden tail, a comment, and a blank line: replaced by the timed Sleep.
+        ("Sleep 4s\n", "Sleep 1470ms\n", HIDDEN + "# restored\n\n", HIDDEN + "# restored\n"),
+        ("Sleep 6s\n", "Sleep 1606ms\n", HIDDEN, HIDDEN),  # the last step's tail follows the scene's end
+    ],
+    ids=["inside-a-step", "after-a-step", "after-the-last-step"],
+)
+def test_hidden_tape_time_is_not_clip_time(tmp_path, capsys, after, timed, block, shown):
+    # #89: a section with a hidden block times as if the block were absent; the block follows the timed Sleep.
+    video, _ = demo(tmp_path, tape=NARRATED_TAPE.replace(after, after + block, 1))
+    narrate(video, 2, 9.0)
+    code, _, err = run(tmp_path, vhs := FakeVhs(), capsys, whisper(SAID))
+    assert code == 0, err
+    assert vhs.tapes[0]["text"] == timed_narrated(1).replace(timed, timed + shown, 1)
+
+
 @pytest.mark.parametrize("heard", ["edges.", "edge's."])
 def test_a_step_cues_at_a_heard_plural_or_possessive_of_its_comment_word(tmp_path, capsys, heard):
     # #93 item 13: a step is heard when the narration says its word as a plural or possessive.
@@ -220,6 +245,40 @@ def test_a_step_is_reachable_on_the_vhs_rate_timing(tmp_path, capsys):
     code, _, err = run(tmp_path, vhs := FakeVhs(), capsys, whisper(later))
     assert code == 0, err
     assert "Sleep 33ms" in vhs.tapes[0]["text"]  # (4.0 - 0.9) / 0.974 - 3.15 s, the first step's last Sleep
+
+
+# NARRATED's second step, as written.
+BREAK = 'Type "# break the boundary" Enter\nSleep 500ms\nType "./demo/mutate.sh boundary" Enter\nSleep 6s\n'
+
+
+def test_a_narrated_scene_records_only_its_chosen_steps_timed_from_its_narration(tmp_path, capsys):
+    # #90: a cut Short narrates the boundary step alone: "Now we break the boundary."
+    video, _ = demo(tmp_path, tape=NARRATED_TAPE, steps=[2])
+    narrate(video, 2, 9.0)  # 10 s scene
+    said = [(w, at - 4.0) for w, at in SAID[-5:]]  # "Now" at 1.0, 1.4 s into the clip
+    assert run(tmp_path, vhs := FakeVhs(), capsys, whisper(said))[0] == 0
+    now = 1.4 / record.VHS_RATE
+    sleeps = [round((now - 0.5) * 1000), round((10 - now - 2.85) * 1000)]
+    assert sleeps == [937, 5713]
+    timed = f"Sleep {sleeps[0]}ms\n" + BREAK.replace("Sleep 6s", f"Sleep {sleeps[1]}ms")
+    assert vhs.tapes[0]["text"] == NARRATED_TAPE.split("# scene\n")[0].replace("demo.mp4", "demo-1.mp4") + timed
+
+
+def test_a_scene_without_narration_records_only_its_chosen_steps_as_written(tmp_path, capsys):
+    demo(tmp_path, tape=NARRATED_TAPE, steps=[2])
+    assert run(tmp_path, vhs := FakeVhs(), capsys)[0] == 0
+    assert vhs.tapes[0]["text"] == NARRATED_TAPE.split("# scene\n")[0].replace("demo.mp4", "demo-1.mp4") + BREAK
+
+
+@pytest.mark.parametrize(("steps", "named"), [([2, 3], "3"), ([0], "0"), ([], "[]"), ("2", "'2'")])
+@pytest.mark.parametrize("narrated", [True, False])
+def test_a_step_past_its_sections_steps_is_bad_input_naming_it(tmp_path, capsys, narrated, steps, named):
+    video, _ = demo(tmp_path, tape=NARRATED_TAPE, steps=steps)
+    if narrated:
+        narrate(video, 2, 9.0)
+    code, _, err = run(tmp_path, vhs := FakeVhs(), capsys, whisper(SAID))
+    assert code == 2 and vhs.tapes == []
+    assert f"scene 2: steps: {named} is not one of" in err and "2 '# comment' steps" in err
 
 
 def test_a_cut_short_records_only_its_named_sections_into_its_own_folder(tmp_path, capsys):

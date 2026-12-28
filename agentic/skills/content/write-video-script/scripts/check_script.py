@@ -21,6 +21,10 @@ Reads videos/<N>/script.json in the channel workspace, written by write-video-sc
       stake   one line: why it matters, such as "They pass, and checkout still overcharges"
     title, points, terminal
       visual  on-screen text, where code values and digits belong; a points scene is prose, never code
+    terminal
+      steps   optional: the 1-based "# comment" step numbers of its demo.tape section it records, in
+              increasing order, such as [2, 3]; a cut Short whose narration compresses a section names
+              the steps it narrates; absent, every step (build-video-demo's record.py drops the others)
     code
       code    the demo file shown, such as demo/checkout.py
       marks   optional: the lines the narration names, [{"line": N, "note": "short label",
@@ -296,7 +300,7 @@ def _lines(value, least: int = 1) -> bool:
 
 
 def shown_problems(scene: dict) -> list[str]:
-    """Missing or invalid fields of what a split, compare, or kit scene shows, and of marks."""
+    """Missing or invalid fields of what a split, compare, or kit scene shows, and of marks and steps."""
     kind, problems = scene.get("kind"), []
     if kind == "split":
         for side in SIDES:
@@ -351,6 +355,19 @@ def shown_problems(scene: dict) -> list[str]:
             problems.append(f"files: must be {REPO_FILES[0]}-{REPO_FILES[1]} lines: the folder's files shown")
         if "link_at" in scene and not _text(scene["link_at"]):
             problems.append("link_at: must be a word of say")
+    if "steps" in scene:
+        steps = scene["steps"]
+        if kind != "terminal":
+            problems.append("steps: only a terminal scene has steps")
+        elif not (
+            isinstance(steps, list)
+            and steps
+            and all(type(n) is int and n >= 1 for n in steps)
+            and steps == sorted(set(steps))
+        ):
+            problems.append(
+                "steps: must be a non-empty increasing list of its tape section's '# comment' step numbers, from 1"
+            )
     if "marks" in scene and kind != "split":
         if kind != "code":
             problems.append("marks: only code and split scenes have marks")

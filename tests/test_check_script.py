@@ -312,6 +312,12 @@ def test_one_stressed_word_listed_acronyms_pause_markup_and_real_words_are_allow
     assert (code, err) == (0, "")
 
 
+def test_a_terminal_scene_may_name_the_steps_it_records(tmp_path, capsys):
+    files(tmp_path, script([SPLIT, scene(kind="terminal", steps=[2, 4]), FIX, KIT, CLOSE]))
+    code, _, err = run(tmp_path, capsys)
+    assert (code, err) == (0, "")
+
+
 def test_digits_and_code_stay_allowed_in_a_code_scene(tmp_path, capsys):
     code_scene = {"kind": "code", "heading": "The tests", "code": "demo/test_discount_ai.py", "say": SAY, "claims": []}
     files(tmp_path, script([SPLIT, code_scene, FIX, KIT, CLOSE]))
@@ -1296,6 +1302,11 @@ def test_every_problem_is_named_at_once(tmp_path, capsys):
         (script([split(hook="Look")]), "scene 1: hook: must be 2-8 words"),
         (script([split(hook=" ".join(["word"] * 9))]), "scene 1: hook: must be 2-8 words"),
         (script([scene(hook="Both tests pass")]), "scene 1: hook: only a split scene has a hook"),
+        (script([scene(steps=[1])]), "scene 1: steps: only a terminal scene has steps"),
+        *[
+            (script([scene(kind="terminal", steps=steps)]), "scene 1: steps: must be a non-empty increasing list")
+            for steps in [[], [0], [2, 1], [1, 1], ["1"], [True], 1, "1, 2"]
+        ],
         (script([intro(roles=["Developers"])]), "scene 1: roles: must be 2-3 lines"),
         (script([intro(roles=["a", "b", "c", "d"])]), "scene 1: roles: must be 2-3 lines"),
         (script([intro(activity="")]), "scene 1: activity: must be a non-empty string"),
