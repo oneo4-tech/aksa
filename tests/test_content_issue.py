@@ -20,9 +20,13 @@ class FakeGitHub(FactoryFakeGitHub):
         self.sub_issues = {}  # parent number -> child numbers
         self.edits = []  # (added labels, removed labels) of each edit, in call order
         self.outage = False  # True: every edit that removes a label fails, as in a GitHub outage
+        self.body_failures = 0  # how many of the next body edits fail, as in a GitHub outage
 
     def edit(self, number, body=None, title=None, add=None, remove=None):
         if remove and self.outage:
+            raise GitHubError("gh issue edit: HTTP 503")
+        if body is not None and self.body_failures:
+            self.body_failures -= 1
             raise GitHubError("gh issue edit: HTTP 503")
         self.edits.append((add or [], remove or []))
         super().edit(number, body=body, title=title, add=add, remove=remove)
@@ -484,6 +488,23 @@ def test_hours_rejects_an_unknown_stage_bad_hours_or_a_bad_date(gh, tmp_path, ar
     assert run(gh, tmp_path, "hours", "5", *argv) == code
     assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n"
     assert gh.issues[5]["comments"] == []
+
+
+def test_hours_retries_a_failed_hours_table_edit_once(gh, tmp_path):
+    video(gh, 5)
+    gh.body_failures = 1
+    assert run(gh, tmp_path, "hours", "5", "--stage", "idea", "--hours", "1", "--date", "2026-10-26") == 0
+    assert gh.issues[5]["body"].endswith("| idea | 1 | 2026-10-26 |\n")
+    assert gh.issues[5]["comments"] == ["YouTube: hours `idea` +1 on 2026-10-26."]
+
+
+def test_hours_reports_a_second_failed_hours_table_edit(gh, tmp_path, capsys):
+    video(gh, 5)
+    gh.body_failures = 2
+    assert run(gh, tmp_path, "hours", "5", "--stage", "idea", "--hours", "1", "--date", "2026-10-26") == 1
+    assert "hours logged, but the Hours table failed; the next entry rebuilds it:" in capsys.readouterr().err
+    assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n"
+    assert gh.issues[5]["comments"] == ["YouTube: hours `idea` +1 on 2026-10-26."]
 
 
 def test_hours_refuses_an_issue_that_is_not_a_video(gh, tmp_path):

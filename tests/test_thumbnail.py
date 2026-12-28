@@ -186,7 +186,8 @@ def test_page_holds_the_exact_text_escaped_with_the_palette_fonts_and_cropped_ar
     video(tmp_path)
     fakes = Fakes()
     text = 'Mocks <b>Lie</b> & "Pass"?'
-    assert run(tmp_path, fakes, capsys, text=text, extra=layout_args(tmp_path, layout))[0] == 0
+    subject = None if layout in thumbnail.FREE else SUBJECT
+    assert run(tmp_path, fakes, capsys, text=text, subject=subject, extra=layout_args(tmp_path, layout))[0] == 0
     page = fakes.shots[0]["page"]
     lines = thumbnail.lines(text, layout)
     assert " ".join(lines) == text
@@ -197,7 +198,8 @@ def test_page_holds_the_exact_text_escaped_with_the_palette_fonts_and_cropped_ar
     for colour in CONFIG["palette"].values():
         assert colour in page
     assert "@font-face" in page and "http" not in page
-    assert f"data:image/png;base64,{base64.b64encode(ART).decode()}" in page
+    embedded = f"data:image/png;base64,{base64.b64encode(ART).decode()}" in page
+    assert embedded is (layout not in thumbnail.FREE)
 
 
 @pytest.mark.parametrize(
@@ -805,3 +807,56 @@ def test_art_cached_before_candidates_is_still_reused(tmp_path, fonts, capsys):
     code, out, _ = run(tmp_path, fakes, capsys)
     assert code == 0
     assert fakes.bodies == [] and json.loads(out)["art"] == "cached"
+
+
+QUESTION = "Who really uses it?"
+
+
+def test_question_layout_shows_the_question_in_two_lines_an_icon_and_an_ai_chip_without_art(tmp_path, fonts, capsys):
+    video(tmp_path, title="Testing mindset for AI-written code")
+    fakes = Fakes()
+    code, out, _ = run(tmp_path, fakes, capsys, text=QUESTION, subject=None, extra=["--layout", "question"])
+    assert code == 0
+    assert fakes.bodies == []
+    report = json.loads(out)
+    assert report["layout"] == "question" and report["art"] == "none" and report["cost_usd"] == 0
+    page = fakes.shots[0]["page"]
+    assert 'data-layout="question"' in page
+    assert '<span class="line">Who really</span><span class="line">uses it?</span>' in page
+    assert 'class="icon"' in page and "<svg" in page
+    assert f'<span class="chip-text">{thumbnail.CHIPS["question"]}</span>' in page
+    assert 'class="art"' not in page and "{{" not in page and "http" not in page
+
+
+@pytest.mark.parametrize(
+    ("text", "subject", "extra", "message"),
+    [
+        (QUESTION, SUBJECT, [], "--subject"),
+        ("Who really uses this app?", None, [], "2 to 4 words"),
+        ("Users matter.", None, [], "challenge"),
+        (QUESTION, None, ["--marker", "highlight"], "--marker"),
+        (QUESTION, None, ["--chip", "x" * 21], "--chip"),
+        (QUESTION, None, ["--chip", ""], "AI"),
+    ],
+    ids=["art", "five-words", "statement", "marker", "chip-too-long", "no-ai-cue"],
+)
+def test_question_layout_refuses_what_the_others_refuse_and_any_art(
+    tmp_path, fonts, capsys, text, subject, extra, message
+):
+    video(tmp_path, title="Testing mindset for AI-written code")
+    fakes = Fakes()
+    code, _, err = run(tmp_path, fakes, capsys, text=text, subject=subject, extra=["--layout", "question", *extra])
+    assert code == 2 and message in err
+    assert fakes.bodies == [] and fakes.shots == []
+
+
+def test_question_layout_takes_a_chip_and_free_candidates(tmp_path, fonts, capsys):
+    video(tmp_path, title="Testing mindset for AI-written code")
+    fakes = Fakes()
+    texts = [QUESTION, "Will AI ask?", "Who decides?"]
+    extra = ["--layout", "question", "--chip", "<AI> skips it", "--candidates", "3"]
+    code, out, _ = run(tmp_path, fakes, capsys, text=texts, subject=None, extra=extra)
+    assert code == 0
+    assert [c["text"] for c in json.loads(out)["candidates"]] == texts
+    assert '<span class="chip-text">&lt;AI&gt; skips it</span>' in fakes.shots[0]["page"]
+    assert fakes.bodies == []

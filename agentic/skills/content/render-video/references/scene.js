@@ -213,8 +213,8 @@ function icon(parent, name, colour) {
 
 // A GitHub-style repository card in the channel palette, in the .panel.card holding #head, #crumbs, #tree, and
 // #url (repo and kit scenes): a drawn book glyph, owner/repo, a neutral "github.com" label (no third-party logo),
-// the path as a breadcrumb, the files as a tree (a folder row whenever a file's folder differs from the one
-// before), and the link wiping in at CUES.link.at, broken after a slash over at most lines lines. The template
+// the path as a breadcrumb on one line (crumbs), the files as a tree (a folder row whenever a file's folder
+// differs from the one before), and the link wiping in at CUES.link.at, broken after a slash over at most lines lines. The template
 // animates the rows and then the card's entrance (enterCard), after measuring: returns each file's rows.
 function githubCard(lines, treeSize = 32) {
   const u = Math.min(CUES.width, CUES.height) / 1080, p = CUES.palette, muted = 'var(--muted)';
@@ -224,9 +224,7 @@ function githubCard(lines, treeSize = 32) {
   make('span', 'sep', '/', head);
   make('b', '', name, head);
   make('span', 'site', 'github.com', head);
-  icon($('crumbs'), 'dir', muted);
-  const parts = [name, ...CUES.path.split('/')];
-  parts.forEach((part, i) => make(i === parts.length - 1 ? 'b' : 'span', '', part + (i < parts.length - 1 ? ' /' : ''), $('crumbs')));
+  crumbs(name, u);
   let folder = null;
   const rows = CUES.files.map(file => {
     const cut = file.text.lastIndexOf('/'), dir = cut < 0 ? null : file.text.slice(0, cut), own = [];
@@ -256,6 +254,25 @@ function githubCard(lines, treeSize = 32) {
   tree.style.fontSize = treeSize * u + 'px';
   for (let size = treeSize; tree.scrollHeight > tree.clientHeight && size > 18; size -= 1) tree.style.fontSize = size * u + 'px';
   return rows;
+}
+
+// The card's breadcrumb on one line: the repo name, then the path's folders; its font shrinks to CRUMB_MIN design px,
+// then leading folders give way to one … part, never the repo name or the last folder.
+const CRUMB_MIN = 18;
+function crumbs(name, u) {
+  const box = $('crumbs'), folders = CUES.path.split('/'), fits = () => box.scrollWidth <= box.clientWidth;
+  const show = cut => {
+    box.replaceChildren();
+    icon(box, 'dir', 'var(--muted)');
+    const parts = [name, ...(cut ? ['…'] : []), ...folders.slice(cut)];
+    parts.forEach((part, i) => make(i === parts.length - 1 ? 'b' : 'span', '', part + (i < parts.length - 1 ? ' /' : ''), box));
+  };
+  show(0);
+  for (let size = parseFloat(getComputedStyle(box).fontSize) / u; !fits() && size > CRUMB_MIN; ) {
+    size = Math.max(size - 1, CRUMB_MIN);
+    box.style.fontSize = size * u + 'px';
+  }
+  for (let cut = 1; !fits() && cut < folders.length; cut += 1) show(cut);
 }
 
 // The card's entrance, scaling in at CUES.card.at; called last, so the template measures it unscaled.
@@ -292,10 +309,26 @@ function frame() {
   }
   $('heading').textContent = CUES.heading.text;
   boxed($('heading'), 'heading');
+  if (CUES.part) partLabel(u);
   enter($('heading'), CUES.heading.at, 'up');
   at($('camera'), [{ transform: 'scale(1)' }, { transform: 'scale(1.04)' }], 0, CUES.seconds, { easing: 'linear' });
   at($('stage'), [{ opacity: 0 }, { opacity: 1 }], 0, CUES.fade);
   at($('stage'), [{ opacity: 1 }, { opacity: 0 }], CUES.seconds - CUES.fade, CUES.fade, { fill: 'forwards' });
+}
+
+// A numbered part's label (CUES.part), "Question 2 of 5: Who really uses it?": a chip shown from the first frame in the
+// free space under the heading, drifting with the camera. Content that would start above the chip's bottom (a panel,
+// a column, a split's sides) starts 16 design pixels below it, and a split's hook band ends above it (split.html).
+function partLabel(u) {
+  const heading = $('heading'), label = make('div', 'part', CUES.part.text);
+  label.id = 'part';
+  heading.after(label);
+  label.style.top = heading.offsetTop + heading.offsetHeight + 16 * u + 'px';  // clear of the heading's entrance slide
+  boxed(label, 'part');
+  const end = label.offsetTop + label.offsetHeight + 16 * u;
+  [...$('camera').children].forEach(n => {
+    if (n !== label && !n.matches('.grid, .brand, h1, .veil') && n.offsetTop < end) n.style.top = end + 'px';
+  });
 }
 
 // The layout render.py checks (layout_times, overlaps): problems found while building the scene, each {at, text},

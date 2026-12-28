@@ -69,7 +69,8 @@ def pixels(data):
 def test_each_layout_composes_at_the_youtube_size_under_the_upload_limit(tmp_path, tools, monkeypatch, capsys, layout):
     folder = video(tmp_path)
     monkeypatch.setenv(thumbnail.KEY_VARIABLE, "fake-key-not-real")
-    argv = ["example", "14", "--text", "Mocks lie?", "--subject", SUBJECT, *layout_args(tmp_path, layout)]
+    art = [] if layout in thumbnail.FREE else ["--subject", SUBJECT]
+    argv = ["example", "14", "--text", "Mocks lie?", *art, *layout_args(tmp_path, layout)]
     assert thumbnail.main(argv, post=lambda body, key: answer(disc()), root=tmp_path) == 0
     report = json.loads(capsys.readouterr().out)
     data = (folder / report["file"]).read_bytes()
@@ -102,3 +103,14 @@ def test_free_candidates_compose_each_marker_and_the_contact_sheet(tmp_path, too
     if out := os.environ.get("THUMBNAIL_OUT"):  # keep the results to look at
         for name in [e["file"] for e in report["candidates"]] + [report["contact_sheet"]]:
             Path(out, name).write_bytes((folder / name).read_bytes())
+
+
+def test_question_layout_fits_a_four_word_question_in_two_lines(tmp_path, tools, capsys):
+    folder = video(tmp_path, title="Testing mindset for AI-written code")
+    argv = ["example", "14", "--text", "Who really uses it?", "--layout", "question"]
+    assert thumbnail.main(argv, post=None, root=tmp_path) == 0
+    report = json.loads(capsys.readouterr().out)
+    data = (folder / report["file"]).read_bytes()
+    assert pixels(data) == (3840, 2160) and len(data) <= thumbnail.LIMIT
+    if out := os.environ.get("THUMBNAIL_OUT"):  # keep the result to look at
+        Path(out, f"question-sample{Path(report['file']).suffix}").write_bytes(data)

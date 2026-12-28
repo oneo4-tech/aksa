@@ -23,6 +23,10 @@ body { position: relative; color: var(--fg); font-family: 'Space Grotesk', sans-
 h1 { position: absolute; top: calc(100 * var(--u)); left: var(--pad); right: var(--pad); font-size: calc(72 * var(--u));
   font-weight: 700; letter-spacing: -1px; line-height: 1.1; }
 [data-shape="tall"] h1 { top: calc(180 * var(--u)); font-size: calc(80 * var(--u)); }
+/* A numbered part's label (partLabel in scene.js), a chip under the heading from the first frame. */
+.part { position: absolute; left: var(--pad); max-width: calc(100% - 2 * var(--pad)); padding: calc(6 * var(--u)) calc(18 * var(--u));
+  font: 600 calc(30 * var(--u)) / 1.2 'Space Grotesk', sans-serif; color: var(--fg); background: var(--panel);
+  border-left: calc(6 * var(--u)) solid var(--accent); border-radius: calc(10 * var(--u)); }
 .panel { position: absolute; left: var(--pad); right: var(--pad); top: calc(250 * var(--u)); bottom: var(--floor);
   background: var(--panel); border: 2px solid var(--line); border-radius: calc(18 * var(--u)); overflow: hidden; }
 [data-shape="tall"] .panel { top: calc(440 * var(--u)); }
@@ -53,7 +57,7 @@ h1 { position: absolute; top: calc(100 * var(--u)); left: var(--pad); right: var
 .head .sep { color: var(--muted); }
 .site { margin-left: auto; font: calc(26 * var(--u)) 'Fira Code', monospace; color: var(--muted); }
 .crumbs { display: flex; align-items: center; gap: calc(14 * var(--u)); padding: calc(18 * var(--u)) calc(36 * var(--u));
-  font: calc(28 * var(--u)) 'Fira Code', monospace; color: var(--muted); overflow-wrap: anywhere; }
+  font: calc(28 * var(--u)) 'Fira Code', monospace; color: var(--muted); white-space: nowrap; }
 .crumbs b { color: var(--fg); font-weight: 400; }
 .tree { flex: 1; min-height: 0; overflow: hidden; font: calc(32 * var(--u)) 'Fira Code', monospace; }
 .row { display: flex; align-items: center; gap: 0.6em; padding: 0.42em calc(36 * var(--u)); border-top: 1px solid var(--line);

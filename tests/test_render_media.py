@@ -860,3 +860,121 @@ def test_render_refuses_a_mark_with_no_free_space_naming_the_scene_and_time(tmp_
     assert code == 2, err
     assert re.search(r"scene 2 at \d+\.\d\d s: mark on line 4: no free space for its note; shorten the line", err), err
     assert not (folder / "render" / "scenes" / "02.mp4").exists()
+
+
+# A numbered walkthrough's part label (#113, #93 item 11): from the first frame, below the heading, clear of all else.
+PART = {"n": 2, "of": 5, "title": "Who really uses it?", "label": "Question"}
+PART_CLEAR = """() => {
+  const box = r => ({top: r.top, bottom: r.bottom, left: r.left, right: r.right});
+  const part = document.getElementById('part'), heading = document.getElementById('heading');
+  const others = [...document.querySelectorAll('#camera *')].filter(e => e !== part && !part.contains(e)
+    && !e.contains(part) && !e.matches('.grid, .veil, svg, svg *') && e.getBoundingClientRect().width >= 1)
+    .map(e => [e.tagName + '.' + String(e.className.baseVal ?? e.className), box(e.getBoundingClientRect())]);
+  return {part: box(part.getBoundingClientRect()), text: part.textContent, heading: box(heading.getBoundingClientRect()),
+          opacity: +getComputedStyle(part).opacity, others, boxes: layout.boxes()};
+}"""
+
+
+@pytest.mark.parametrize("kind", ["long-form", "short"])
+@pytest.mark.parametrize("scene_kind", [*sorted(SHORT_KINDS), "hook"])
+def test_a_part_label_shows_from_the_first_frame_below_the_heading_clear_of_every_element(tools, kind, scene_kind):
+    scene, code, _ = SHORT_KINDS["split" if scene_kind == "hook" else scene_kind]
+    if scene_kind == "hook":
+        scene = scene | {"hook": "Your AI wrote tests that can never fail"}
+    width, height = render.SIZES[kind]
+    words = heard(scene, 5.0)
+    cues = render.staggered(render.scene_cues(scene | {"part": PART}, 2, words, 5.0, (width, height), CONFIG, code))
+    floor = render.CAPTION_TOP * height if kind == "short" else height
+    times = [render.FADE, cues["hook"]["until"] / 2] if "hook" in cues else [render.FADE]
+    for t in [*times, cues["seconds"] - render.FADE - 0.05]:
+        state = evaluate(cues, t, PART_CLEAR, kind)
+        label = state["part"]
+        assert state["text"] == "Question 2 of 5: Who really uses it?" and state["opacity"] == 1, (t, state)
+        assert state["heading"]["bottom"] <= label["top"] and 0 <= label["left"] and label["right"] <= width, (t, label)
+        assert label["bottom"] <= floor, (t, label)
+        assert not [o for o in state["others"] if overlap(label, o[1])], (t, label)
+        assert not [p for p in render.overlaps(state["boxes"]) if "part" in (p[0]["kind"], p[1]["kind"])], t
+
+
+def rgb_frame(path, at, size):
+    """The clip's frame at at seconds as rows of (r, g, b)."""
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", str(at), "-i", str(path), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt",
+         "rgb24", "-"], check=True, capture_output=True).stdout  # fmt: skip
+    width = size[0]
+    return lambda x, y: tuple(raw[(int(y) * width + int(x)) * 3 : (int(y) * width + int(x)) * 3 + 3])
+
+
+def near(pixel, colour, by):
+    return all(abs(a - b) <= by for a, b in zip(pixel, colour))
+
+
+@pytest.mark.parametrize("kind", ["long-form", "short"])
+def test_a_terminal_recording_with_a_part_shows_its_label_where_a_drawn_scene_puts_it_over_none_of_it(
+    tmp_path, tools, kind
+):
+    # #113 verify F1: on 16:9 the label covered the recording's third output line; a red band stands in for the
+    # recording's top rows, under where the label sits.
+    size = render.SIZES[kind]
+    labelled = TERMINAL | {"part": PART}
+    folder = files(tmp_path, scenes=[SCENES[0], labelled], kind=kind, seconds=(1.5, 1.5), demo_json=False)
+    ffmpeg("-f", "lavfi", "-i", "color=c=0x404040:size=1920x1080:rate=30:duration=1,"
+           "drawbox=x=0:y=0:w=1920:h=300:color=0xFF0000:t=fill", "-pix_fmt", "yuv420p",
+           str(folder / "demo-1.mp4"))  # fmt: skip
+    assert render.main(["example", str(NUMBER)], transcribe=Fakes().transcribe, root=tmp_path) == 0
+    rect = "() => { const r = document.getElementById('part').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }"
+    left, top, right, bottom = evaluate(render.label_cues(labelled, size, CONFIG), 0, rect, kind)
+    drawn = render.scene_cues(labelled, 2, heard(TERMINAL, 2.0), 2.0, size, CONFIG, None)
+    assert [round(v) for v in evaluate(drawn, 0, rect, kind)] == [round(v) for v in (left, top, right, bottom)]
+    pixel, middle = rgb_frame(folder / "render" / "scenes" / "02.mp4", 1.0, size), (top + bottom) / 2
+    u = min(size) / 1080
+    assert near(pixel(left + 3 * u, middle), (0x00, 0xE5, 0xFF), 60)  # the accent stripe
+    assert near(pixel(right - 8 * u, middle), (0x10, 0x10, 0x1A), 24)  # the chip
+    red = (0xFF, 0x00, 0x00)
+    under = [(x, y) for x in range(int(left), int(right), 4) for y in range(int(top), int(bottom), 2)
+             if near(pixel(x, y), red, 80)]  # fmt: skip
+    assert not under, under[:5]  # the label covers none of the recording
+    beside = [
+        (x, y) for x in range(0, size[0], 8) for y in range(int(top), int(bottom), 2) if near(pixel(x, y), red, 80)
+    ]
+    assert not beside, beside[:5]  # nor does the recording reach up beside it
+    area = render.label_area(size, bottom)
+    shown = [y for y in range(area[1], area[3], 2) if near(pixel(size[0] / 2, y), red, 80)]
+    assert shown, area  # the recording's top rows play in its area below the label, centred
+
+
+CRUMBS = """() => {
+  const crumbs = document.getElementById('crumbs'), style = getComputedStyle(crumbs), parts = [...crumbs.querySelectorAll('span, b')];
+  const box = r => ({top: r.top, bottom: r.bottom, left: r.left, right: r.right});
+  return {crumbs: box(crumbs.getBoundingClientRect()), card: box(document.getElementById('card').getBoundingClientRect()),
+          texts: parts.map(p => p.textContent), rects: parts.map(p => [...p.getClientRects()].map(r => Math.round(r.top))),
+          size: parseFloat(style.fontSize), inner: crumbs.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+          width: crumbs.scrollWidth, box: crumbs.clientWidth};
+}"""
+
+
+@pytest.mark.parametrize("kind", ["long-form", "short"])
+@pytest.mark.parametrize("scene_kind", ["repo", "kit"])
+@pytest.mark.parametrize(
+    "path",
+    ["92-did-it-build-the-right-thing/ai-kit", "92-did-it-build-the-right-thing/ai-kit/skills/check-test-can-fail"],
+)
+def test_a_card_breadcrumb_stays_on_one_line_inside_the_card_with_its_last_folder_whole(tools, kind, scene_kind, path):
+    # #93 item 15: the kit card's breadcrumb wrapped on 92-did-it-build-the-right-thing.
+    scene = NEW_KINDS[scene_kind][0] | {"path": path}
+    size = render.SIZES[kind]
+    cues = render.staggered(render.scene_cues(scene, 2, heard(scene, 5.0), 5.0, size, CONFIG, None))
+    state = evaluate(cues, cues["seconds"] - render.FADE - 0.05, CRUMBS, kind)
+    u, folders, texts = min(size) / 1080, path.split("/"), state["texts"]
+    assert state["size"] >= 18 * u - 0.01, state  # CRUMB_MIN
+    assert all(len(r) == 1 for r in state["rects"]) and len({r[0] for r in state["rects"]}) == 1, state  # one line
+    assert state["inner"] < 2 * state["size"] and state["width"] <= state["box"], state
+    crumbs, card = state["crumbs"], state["card"]
+    assert card["left"] <= crumbs["left"] and crumbs["right"] <= card["right"], state
+    # The repo name, then the path, its leading folders shown as one … part once the font is at its floor.
+    assert texts[0] == "testlab-demos /" and texts[-1] == folders[-1], texts
+    shown = [t.removesuffix(" /") for t in texts[1:]]
+    if shown[0] == "…":
+        assert state["size"] < 18 * u + 1 and shown[1:] == folders[len(folders) - len(shown) + 1 :], state
+    else:
+        assert shown == folders, texts

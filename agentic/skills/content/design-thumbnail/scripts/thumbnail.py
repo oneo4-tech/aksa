@@ -1,4 +1,4 @@
-"""Design a video's thumbnail: a channel layout holding the exact text, around text-free Gemini art.
+"""Design a video's thumbnail: a channel layout holding the exact text, around text-free Gemini art or a drawn icon.
 
 Usage: uv run --env-file .env agentic/skills/content/design-thumbnail/scripts/thumbnail.py
          CHANNEL N --text "..." [--text "..."] [--subject "..."] [--layout L]
@@ -6,19 +6,22 @@ Usage: uv run --env-file .env agentic/skills/content/design-thumbnail/scripts/th
        uv run agentic/skills/content/design-thumbnail/scripts/thumbnail.py CHANNEL N --pick K
 
   --text      the thumbnail text, MIN_WORDS to MAX_WORDS words on one line, shown exactly as given,
-              a word a line (face-off: a half a side), the last word the key word in the accent.
+              a word a line (face-off: a half a side; question: two lines, a half each), the last
+              word the key word in the accent.
               It challenges the viewer: ends with "?" or uses a CHALLENGES verb. Once, or once
               per candidate
   --subject   what the art shows, in words; the prompt adds the style and composition; optional
-              only for spot-the-bug
-  --layout    split, big-subject, spot-the-bug, or face-off; default ROTATION[N % 2] (split,
+              only for spot-the-bug; refused for question (FREE: its icon is drawn, no art)
+  --layout    split, big-subject, spot-the-bug, face-off, or question (a human question beside a
+              drawn tester icon, for a mindset video); default ROTATION[N % 2] (split,
               big-subject), so neighbouring videos differ
   --code      spot-the-bug: a file of CODE_LINES lines of the demo's code, each at most CODE_CHARS
   --mark      spot-the-bug: the number of the buggy line in --code
   --marker    spot-the-bug: how the buggy line is marked, MARKERS (default DEFAULT_MARKER: a soft
               accent bar); a small red bug glyph sits in its gutter. Once, or once per candidate
-  --chip      spot-the-bug: the code panel's chip, at most CHIP_CHARS characters, default
-              DEFAULT_CHIP; empty hides it
+  --chip      spot-the-bug and question: the chip, at most CHIP_CHARS characters, default CHIPS
+              (spot-the-bug: who wrote the code, "Written by AI"; question: the AI cue, "AI never
+              asks"); empty hides it
   --new-art   pay for new art when the cached art was made from another prompt
   --candidates  1 to MAX_CANDIDATES variants, each composed as thumbnail-<k>, plus the contact
               sheet SHEET; default 1, composed as thumbnail. With --subject each has its own art
@@ -40,7 +43,7 @@ videos/<N>/ (which must exist):
                                      full, 320 px, and 168 px width, on YouTube's page colour
 
 AI cue: the video's script.json must exist (else exit 2); when its title names AI (AI_WORDS), each
-text must name AI, unless the art subject or spot-the-bug's chip does (else exit 2).
+text must name AI, unless the art subject or the chip (spot-the-bug, question) does (else exit 2).
 
 Art: one Gemini generateContent request (MODEL, responseModalities IMAGE, aspect ratio 16:9,
 or 1:1 for spot-the-bug) with Gemini's template for art with text overlaid later: "<art_style>.
@@ -55,9 +58,10 @@ only for the missing ones; each image is cached as soon as it is paid for. A dif
 is refused (exit 3) unless --new-art.
 
 Compose: references/<layout>.html with references/thumbnail.css and references/fit.js, the
-palette and the field as CSS variables, the text and code HTML-escaped into their lines,
-the art embedded (whole in the wide layouts, cropped to its subject in spot-the-bug), and the Space
-Grotesk and Fira Code files embedded (RENDER_FONTS, else .cache/fonts in the home folder;
+palette and the field as CSS variables, the text, code, and chip HTML-escaped into their lines,
+the art embedded (whole in the wide layouts, cropped to its subject in spot-the-bug; none in
+question, whose tester icon is inline SVG in its template), and the Space Grotesk and Fira Code
+files embedded (RENDER_FONTS, else .cache/fonts in the home folder;
 nothing loads from the network). fit.js shrinks the text until it fits its box.
 
 Legibility: before composing, the text (palette name) and key word (palette suffix) must reach
@@ -118,8 +122,10 @@ MODEL = "gemini-3.1-flash-image"
 GENERATE = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 KEY_VARIABLE = "GEMINI_API_KEY"
 TIMEOUT_SECONDS = 180
-LAYOUTS = ["split", "big-subject", "spot-the-bug", "face-off"]
+LAYOUTS = ["split", "big-subject", "spot-the-bug", "face-off", "question"]
 ROTATION = ["split", "big-subject"]  # the default by issue number; spot-the-bug and face-off when the content fits
+FREE = {"question"}  # layouts drawn without art: their icon is in the template, so they never pay
+HALVES = {"face-off", "question"}  # layouts showing the text in two halves instead of a word a line
 MIN_WORDS, MAX_WORDS = 2, 4
 # The text challenges the viewer: it ends with "?" or uses one of these verbs (H4: a curiosity gap, not a statement).
 CHALLENGES = ("spot", "find", "catch", "guess", "fix", "break", "beat", "prove")
@@ -130,6 +136,8 @@ MARKERS = ("highlight", "squiggle", "underline")
 DEFAULT_MARKER = "highlight"
 MARKER_COLOURS = {"highlight": "suffix", "squiggle": "syntax", "underline": "suffix"}  # the palette colour each draws
 DEFAULT_CHIP, CHIP_CHARS = "Written by AI", 20  # the code panel's header chip: who wrote the code
+# The layouts with a chip and its default: spot-the-bug names who wrote the code, question that AI skips the question.
+CHIPS = {"spot-the-bug": DEFAULT_CHIP, "question": "AI never asks"}
 PANEL = "#0D0B1F"  # the code panel behind the code lines
 HIGHLIGHT = 0.22  # share of the accent in the highlight bar, mixed into PANEL
 CHIP_ROW = 62  # the chip's height and gap above the code, in canvas pixels
@@ -232,7 +240,10 @@ def text_problems(texts: list[str], subject: str | None, layout: str) -> list[st
             problems.append(
                 f'--text {text!r}: must challenge the viewer: end with "?" or use one of {", ".join(CHALLENGES)}'
             )
-    if (subject is not None or layout not in SQUARE) and not (subject or "").strip():
+    if layout in FREE:
+        if subject is not None:
+            problems.append(f"--subject: the {layout} layout draws its own icon and takes no art")
+    elif (subject is not None or layout not in SQUARE) and not (subject or "").strip():
         problems.append("--subject: must say what the art shows (optional only for spot-the-bug)")
     return problems
 
@@ -251,15 +262,16 @@ def ai_problems(title: str, texts: list[str], subject: str | None, chip: str) ->
 
 def code_problems(code: list[str] | None, args, layout: str) -> list[str]:
     """What is wrong with spot-the-bug's code lines, marked line, and chip; they belong to spot-the-bug only."""
-    mark = args.mark
-    if layout != "spot-the-bug":
-        given = {"--code": code, "--mark": mark, "--marker": args.marker, "--chip": args.chip}
-        return [f"{name}: only for the spot-the-bug layout" for name, value in given.items() if value is not None]
-    if code is None:
-        return ["--code: spot-the-bug needs the file of the demo's code lines"]
-    problems = []
+    mark, problems = args.mark, []
+    if layout not in CHIPS and args.chip is not None:
+        problems.append(f"--chip: only for the {' and '.join(CHIPS)} layouts")
     if args.chip and len(args.chip) > CHIP_CHARS:
-        problems.append(f"--chip: at most {CHIP_CHARS} characters, such as {DEFAULT_CHIP!r}")
+        problems.append(f"--chip: at most {CHIP_CHARS} characters, such as {CHIPS.get(layout, DEFAULT_CHIP)!r}")
+    if layout != "spot-the-bug":
+        given = {"--code": code, "--mark": mark, "--marker": args.marker}
+        return problems + [f"{name}: only for the spot-the-bug layout" for name, v in given.items() if v is not None]
+    if code is None:
+        return problems + ["--code: spot-the-bug needs the file of the demo's code lines"]
     if not CODE_LINES[0] <= len(code) <= CODE_LINES[1]:
         problems.append(f"--code: must be {CODE_LINES[0]} to {CODE_LINES[1]} lines, not {len(code)}")
     if long := [n for n, line in enumerate(code, 1) if len(line) > CODE_CHARS]:
@@ -344,9 +356,10 @@ def layout_for(number: int) -> str:
 
 
 def lines(text: str, layout: str) -> list[str]:
-    """The text's lines: a word a line, the last (the key word) in the accent; face-off one half a side."""
+    """The text's lines: a word a line, the last (the key word) in the accent; face-off one half a side, and
+    question in two lines, its first half over its second."""
     words = text.split()
-    if layout == "face-off":
+    if layout in HALVES:
         half = math.ceil(len(words) / 2)
         return [" ".join(words[:half]), " ".join(words[half:])]
     return words
@@ -432,8 +445,10 @@ def page(
 ) -> str:
     """The thumbnail's HTML: the layout's template with the fonts, palette, exact text, code, chip, and art inlined."""
     template = (references / f"{layout}.html").read_text()
-    spot = ["<!--{{code}}-->", "<!--{{chip}}-->", "{{marker}}"]
-    needed = PLACEHOLDERS + (spot if layout == "spot-the-bug" else [])
+    spot = ["<!--{{code}}-->", "{{marker}}"]
+    needed = (
+        PLACEHOLDERS + (spot if layout == "spot-the-bug" else []) + (["<!--{{chip}}-->"] if layout in CHIPS else [])
+    )
     if missing := [p for p in needed if p not in template]:
         raise ToolError(f"references/{layout}.html lacks {', '.join(missing)}")
     colours, field = config["palette"], field_of(config)
@@ -730,10 +745,10 @@ def design(
 
 
 def chip_for(args, layout: str) -> str:
-    """spot-the-bug's chip text: --chip, else DEFAULT_CHIP; empty hides it. Other layouts have none."""
-    if layout != "spot-the-bug":
+    """The chip text of a layout in CHIPS: --chip, else its default; empty hides it. Other layouts have none."""
+    if layout not in CHIPS:
         return ""
-    return DEFAULT_CHIP if args.chip is None else args.chip
+    return CHIPS[layout] if args.chip is None else args.chip
 
 
 def pick(video: Path, number: int) -> dict:
