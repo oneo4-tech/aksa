@@ -182,6 +182,17 @@ def timed_narrated(k):
     return head + f"Sleep {sleeps[0]}ms\n" + narrated
 
 
+@pytest.mark.parametrize("heard", ["edges.", "edge's."])
+def test_a_step_cues_at_a_heard_plural_or_possessive_of_its_comment_word(tmp_path, capsys, heard):
+    # #93 item 13: a step is heard when the narration says its word as a plural or possessive.
+    comment = "# flip the edge case"  # as long as "# break the boundary", so the timing is unchanged
+    video, _ = demo(tmp_path, tape=NARRATED_TAPE.replace("# break the boundary", comment))
+    narrate(video, 2, 9.0)
+    said = SAID[:-3] + [("test", 5.4), ("the", 5.6), (heard, 5.8)]  # "Now we test the edges."
+    assert run(tmp_path, vhs := FakeVhs(), capsys, whisper(said))[0] == 0
+    assert vhs.tapes[0]["text"] == timed_narrated(1).replace("# break the boundary", comment)
+
+
 def test_a_step_whose_comment_is_never_heard_is_refused_naming_scene_and_comment(tmp_path, capsys):
     video, _ = demo(tmp_path, tape=NARRATED_TAPE.replace("# break the boundary", "# the mutant survives"))
     narrate(video, 2, 9.0)

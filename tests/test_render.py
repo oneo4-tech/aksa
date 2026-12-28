@@ -232,6 +232,26 @@ def test_cue_times_never_go_back_in_time():
     assert times == [round(render.LEAD + 0.2, 3), round(render.LEAD + 0.6, 3)]
 
 
+@pytest.mark.parametrize(
+    "name, heard",
+    [("Agent", "agent's"), ("Agent", "agent\u2019s"), ("Skill", "skills"), ("Test", "tests"), ("Patch", "patches"),
+     ("Agents", "agent"), ("Case", "cases"), ("Use", "uses"), ("Phase", "phases"), ("Database", "databases"),
+     ("Response", "responses")],
+)  # fmt: skip
+def test_a_heard_possessive_or_plural_names_its_cue_word(name, heard):
+    # #93 item 13: "agent's" never cued the agent item, nor "skills" the skill one.
+    words = render.words_from(whisper_json([("so", 0.1, 0.2), (heard, 0.6, 0.8)]))
+    at = round(render.LEAD + 0.6, 3)
+    assert render.cue_times([name], words)[0]["at"] == render.heading_time(name, words) == at
+
+
+@pytest.mark.parametrize("name, heard", [("Glas", "glass"), ("Tes", "tests")])
+def test_a_heard_word_is_not_shortened_past_its_plural_or_below_four_letters(name, heard):
+    words = render.words_from(whisper_json([(heard, 0.6, 0.8)]))
+    with pytest.raises(render.Unheard):
+        render.cue_times([name], words)
+
+
 def test_code_scene_focuses_the_line_whose_name_the_narration_says(tmp_path, fonts, capsys):
     files(tmp_path)
     fakes = Fakes(heard={2: [("look", 0.0, 0.1), ("patch", 0.8, 1.0), ("assert", 2.5, 2.9)]})  # "patch" once typed in
@@ -893,6 +913,21 @@ def test_a_repo_card_enters_first_then_lists_its_files_as_named_and_wipes_in_its
     assert times == [at["agent"], at["skill"], at["scripts"], at["mutation"]]
 
 
+def test_repo_files_sharing_their_only_heard_word_list_together_at_it():
+    # #91: "two scripts" names both scripts/ files; neither second file's own words is said.
+    words = said("It holds the agents file and two scripts.")
+    at = {w["word"]: round(render.LEAD + w["start"], 3) for w in words}
+    scene = REPO | {"files": ["AGENTS.md", "scripts/find_self_mocks.py", "scripts/mutation_smoke.py"]}
+    cues = render.repo_cues(scene, words)
+    assert [f["heard"] for f in cues["files"]] == [at["agents"], at["scripts"], at["scripts"]]
+
+
+@pytest.mark.parametrize("files", [["AGENTS.md", "tools/run.py"], ["scripts/a.py", "tools/run.py"]])
+def test_a_repo_file_naming_no_heard_word_is_still_refused(files):
+    with pytest.raises(render.Unheard, match="tools/run.py"):
+        render.repo_cues(REPO | {"files": files}, said("It holds the agents file and two scripts."))
+
+
 def test_a_repo_link_whose_cue_is_unheard_follows_the_files():
     words = said("Here is the kit. Agents rules, a skill, scripts to find self mocks, and a mutation smoke script.")
     cues = render.scene_cues(REPO | {"link_at": "github"}, 2, words, 5.0, render.SIZES["short"], CONFIG, None)
@@ -1056,6 +1091,48 @@ def test_a_drawn_scene_with_nothing_in_its_first_second_is_refused_naming_the_fi
     code, _, err = run(tmp_path, fakes := Fakes(heard={1: heard}), capsys)
     assert code == 2 and "scene 1:" in err and "1 s" in err and fakes.pages == [], err
     assert "open the narration on the heading's words" in err and "filler or transition title scene" in err
+
+
+BRIDGED = {"kind": "title", "heading": "Rounding bug", "visual": "Hides",
+           "say": "Now that we have seen it, the rounding bug hides in one line."}  # fmt: skip
+FILLER = {"kind": "title", "heading": "One", "visual": "one", "say": "One."}
+
+
+def bridge_plan(scenes):
+    """render.plan of the scenes, each heard as its say, a word every 0.3 s."""
+    script = {"type": "long-form", "scenes": scenes}
+    return render.plan(script, [6.0] * len(scenes), [said(s["say"]) for s in scenes], CONFIG, CODES, None)
+
+
+def test_a_late_heading_after_the_first_scene_shows_at_its_narrations_bridge_cue():
+    # #88: a scene opening on a bridge ("Now that we have seen...") says no heading word in its first second.
+    heading = bridge_plan([FILLER, BRIDGED])[1]["cues"]["heading"]
+    assert (heading["at"], heading["heard"]) == (render.LEAD, render.LEAD)  # at "now", heard at "now"
+
+
+@pytest.mark.parametrize(
+    "scenes",
+    [
+        [BRIDGED],  # scene 1 keeps its heading's own words
+        [FILLER, BRIDGED | {"say": "Look closely at this line, the rounding bug hides in it."}],  # no bridge
+    ],
+)
+def test_a_late_heading_without_a_bridge_after_the_first_scene_is_still_refused_as_blank(scenes):
+    with pytest.raises(render.BadInput, match=f"scene {len(scenes)}: nothing shows"):
+        bridge_plan(scenes)
+
+
+def test_the_bridge_words_are_the_first_words_of_the_script_checks_transition_cues():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/content/write-video-script/scripts"))
+    import check_script
+
+    assert render.BRIDGE == {cue.split()[0] for cue in check_script.TRANSITIONS}
+
+
+def test_a_heading_heard_within_blank_max_keeps_its_own_word_over_a_bridge():
+    scene = BRIDGED | {"say": "So the rounding bug hides in one line."}
+    heading = bridge_plan([FILLER, scene])[1]["cues"]["heading"]
+    assert heading["at"] == heading["heard"] == round(render.LEAD + 0.6, 3)  # at "rounding", not "so"
 
 
 KIT = {

@@ -27,7 +27,8 @@ scene (NN its scene number), its section is timed from the narration, as render-
 (the narration starting LEAD seconds into the clip). The wav is transcribed with render-video's
 whisper; each "# comment" step (a Type line typing "# ...", up to the next one) is cued at the
 leading key word of its comment heard after the step before's, else at another of its key words,
-as render cues an item; the step starts at the start of the sentence holding that word. The
+as render cues an item (its possessive or plural names it too); the step starts at the start of
+the sentence holding that word. The
 section's tape gets a leading Sleep and each step's last Sleep (added when the step ends without
 one) set so each step starts at its time from the clip's start, which is the shared part's last
 Show: typing takes the tape's TypingSpeed (VHS's 50ms default) a character or key press, the
