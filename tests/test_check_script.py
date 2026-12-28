@@ -1405,3 +1405,78 @@ def test_a_misplaced_or_malformed_line_range_or_a_mark_outside_it_exits_2(tmp_pa
     files(tmp_path, data)
     code, _, err = run(tmp_path, capsys)
     assert code == 2 and problem in err, err
+
+
+# Warnings (#107, #93 item 12): printed as warning: lines that never change the exit code.
+
+
+def test_a_drawn_scene_whose_heading_is_said_late_without_a_bridge_warns(tmp_path, capsys):
+    late = scene(heading="Spot the bug", say="Both tests pass and the bug hides. " + SAY)
+    files(tmp_path, script([SPLIT, late, FIX, KIT, CLOSE]))
+    code, _, err = run(tmp_path, capsys)
+    assert code == 3  # the missing bridge is refused; the warning says why the render would be blank
+    assert (
+        "warning: scene 2: heading: 'Spot' is not in the first 3 words of say, and its first sentence has no bridge"
+        in err
+    )
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        scene(heading="Spot the bug", say="Spot the bug now. " + SAY),
+        scene(heading="Spot the bug", say="So both tests pass. " + SAY),
+        scene(kind="terminal", heading="Spot the bug", say="So both tests pass. " + SAY),
+    ],
+)
+def test_a_heading_said_early_or_after_a_bridge_does_not_warn(tmp_path, capsys, second):
+    files(tmp_path, script([SPLIT, second, FIX, KIT, CLOSE]))
+    code, _, err = run(tmp_path, capsys)
+    assert (code, err) == (0, "")
+
+
+def test_a_terminal_scene_or_the_first_scene_never_warns_of_its_heading(tmp_path, capsys):
+    terminal = scene(kind="terminal", heading="Spot the bug", say="Both tests pass and the bug hides. " + SAY)
+    first = split(heading="Hidden bug")
+    files(tmp_path, script([first, terminal, FIX, KIT, CLOSE]))
+    _, _, err = run(tmp_path, capsys)
+    assert "warning:" not in err
+
+
+WIDE = "    assert checkout.total_cents(cart_with(items=3, coupon=None)) == expected_total(rate=0.08, cents=1080)"
+
+
+def demo_code(root, name, lines):
+    """A demo file the video shows, in its demo folder of the demo clone (after demo_folder)."""
+    path = root / ".projects" / "content" / CONFIG["demos"]["path"] / "12-mocked-tests" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def test_a_short_split_mark_on_a_short_line_between_wide_ones_warns(tmp_path, capsys):
+    demo_folder(tmp_path)
+    demo_code(tmp_path, "demo/checkout.py", ["def total():", "    return 1"])
+    demo_code(tmp_path, "tests/test_checkout.py", [WIDE] * 3 + ["    x = 1"] + [WIDE] * 8)
+    files(tmp_path, script())
+    code, _, err = run(tmp_path, capsys)
+    assert code == 0  # a warning never refuses
+    assert (
+        "warning: scene 1: right: marks: line 4 has no free space for its note 'checks the fake' on a short's split; "
+        "shorten the line, its neighbours, or the note, or show a line range (lines)"
+    ) in err
+
+
+@pytest.mark.parametrize(
+    ("right", "test_lines"),
+    [
+        (RIGHT, ["def test_total():", "    cart = make()", "    fake = 1", "    x = 1", "    assert cart"]),
+        (RIGHT | {"lines": [4, 5]}, [WIDE] * 3 + ["    x = 1", "    assert x"] + [WIDE] * 8),
+    ],
+)
+def test_a_mark_with_room_on_compact_lines_or_a_narrow_range_does_not_warn(tmp_path, capsys, right, test_lines):
+    demo_folder(tmp_path)
+    demo_code(tmp_path, "demo/checkout.py", ["def total():", "    return 1"])
+    demo_code(tmp_path, "tests/test_checkout.py", test_lines)
+    files(tmp_path, script([split(right=right, claims=["C1"]), scene(), FIX, KIT, CLOSE]))
+    code, _, err = run(tmp_path, capsys)
+    assert (code, err) == (0, "")
