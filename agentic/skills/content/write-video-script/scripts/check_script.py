@@ -14,6 +14,10 @@ Reads videos/<N>/script.json in the channel workspace, written by write-video-sc
               says it
     say       the narration: plain words, // for a pause, ... for a hesitation, no other markup
     claims    the citations.json ids (C1, C2, ...) the scene states as fact; may be empty
+    part      optional, any kind: the scene's part of a numbered walkthrough (questions, steps, bugs, rules),
+              {"n": 2, "of": 5, "title": "Who really uses it?", "label": "Question"}, n and of integers with
+              1 <= n <= of, a non-empty title, label optional (default "Part"); render-video shows
+              "Question 2 of 5: Who really uses it?" on every such scene, terminal scenes too (#93 item 11)
   and by kind what it shows:
     intro     a long-form's first scene, before the cold open: who the video is for and what they do
       roles   ROLES lines (2-3), who the video is for, such as "Testers who review AI-written code"
@@ -399,6 +403,11 @@ def shown_problems(scene: dict) -> list[str]:
             problems.append(
                 "steps: must be a non-empty increasing list of its tape section's '# comment' step numbers, from 1"
             )
+    if "part" in scene and not _part_ok(scene["part"]):
+        problems.append(
+            "part: must be {n, of, title, optional label}: integers 1 <= n <= of, a title, and a label such as"
+            ' "Question"'
+        )
     if "marks" in scene and kind != "split":
         if kind != "code":
             problems.append("marks: only code and split scenes have marks")
@@ -409,6 +418,13 @@ def shown_problems(scene: dict) -> list[str]:
     if kind == "code" and _marks_ok(scene):
         problems += _range_problems(scene)
     return problems
+
+
+def _part_ok(part) -> bool:
+    """Whether a scene's part of a numbered walkthrough is {n, of, title, optional label}, 1 <= n <= of."""
+    if not (isinstance(part, dict) and all(type(part.get(k)) is int for k in ("n", "of"))):
+        return False
+    return 1 <= part["n"] <= part["of"] and _text(part.get("title")) and _text(part.get("label", "Part"))
 
 
 def _range_problems(holder: dict) -> list[str]:

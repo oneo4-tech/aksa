@@ -18,7 +18,7 @@ prints: type, width, height, fps, and per scene its kind, source (html or demo),
 narration, seconds, frames, lead (where the narration starts in the clip), and, for a drawn scene, texts:
 its on-screen texts, each with text, from and until (seconds from the clip's start), and big (spoken text shown
 large: a split's hook until it leaves, a title's visual, each point), which assemble.py keeps a Short's captions
-off (texts lists the heading, mark notes, compare headings and items, intro texts, kit use lines until the next
+off (texts lists the heading, a part label from the first frame, mark notes, compare headings and items, intro texts, kit use lines until the next
 file lights, takeaways, and repo and kit file names, each from its cue to the scene's end). It also writes
 render/alignment.md, the alignment report for gate 3: per drawn scene, each on-screen element
 (heading, point, word, line, item, role, activity, stake, panel, mark, focus, file, link, takeaway,
@@ -52,6 +52,12 @@ Scene kinds and their fields (lines, marks, link_at, takeaways_at, a kit file's 
            link_at: "description"
   cta      the like, share, subscribe, and notification beat before the end: actions: ["like", "share",
            "subscribe", "notify"] (each at most once, drawn in that order)
+
+Any scene may name its part of a numbered walkthrough (questions, steps, bugs, rules): part: {"n": 2, "of": 5,
+"title": "Who really uses it?", "label": "Question"}, n and of integers with 1 <= n <= of, label optional (default
+PART_LABEL, "Part"). A drawn scene shows "Question 2 of 5: Who really uses it?" (part_label) in a chip from its first
+frame, under the heading, in free space: content that would start above the chip starts below it, and a split's hook
+band ends above it; the layout check refuses any overlap (#93 item 11).
 
 Timing: whisper-cli (-ml 1 -sow -ojf, the base.en model as narrate-video uses) gives each
 narration word its start time. A scene lasts LEAD + its narration + TAIL, rounded up to
@@ -123,7 +129,7 @@ with one short eased-out move at its cue, focus bands and links wipe in, earlier
 entrances start at least MOTION stagger seconds apart (staggered). The system Chrome, through Playwright with software raster
 (CHROME_ARGS), seeks and screenshots each frame, and ffmpeg encodes them. Before encoding, render checks the layout
 in the same Chrome at the video's own size: once each entrance has settled and at the last frame (layout_times), it
-reads every shown hook, heading, text, mark note chip, arrow, and code line's characters (scene.js layout.boxes) and
+reads every shown hook, heading, part label, text, mark note chip, arrow, and code line's characters (scene.js layout.boxes) and
 refuses a scene where two of them intersect by more than a pixel (overlaps; two code lines, or one element's own
 parts, such as a mark's chip and its arrow, aside), or where scene.js found a layout problem (a mark with no free
 space for its note), naming the scene, the time, and both elements. Fonts are the local files FONTS in RENDER_FONTS, else
@@ -138,7 +144,12 @@ one holds its final frame. Every terminal scene needs its clip once any exists. 
 recording, or one plan-shorts copied into a cut Short), terminal scenes play it in script
 order, each from where the previous one ended, for its own length; past the recording's end
 it shows the last second, its final frame held. With neither, terminal scenes are drawn from
-visual.
+visual. A terminal scene with a part shows the same label where a drawn scene puts it, covering none of the recording:
+references/part.html lays out the scene's heading unseen and the label chip on a transparent page (label_cues), drawn
+once in Chrome as a PNG with alpha (chrome_still, which gives the label's bottom), and the recording fits instead into
+the area below it (label_area: LABEL_GAP below the label, down to the drawn scenes' floor, inside their side padding),
+centred on the palette background, with the label overlaid before the fades (clip_command). A scene without a part
+keeps the full-frame fit.
 
 Needs Google Chrome, ffmpeg, ffprobe, whisper-cli with its model, and the fonts (README, Setup).
 
@@ -183,6 +194,8 @@ KINDS = ["title", "points", "code", "terminal", "split", "compare", "kit", "intr
 # A cta's actions, in the order a script lists them, each with the heard words that bring in its icon.
 CTA_WORDS = {"like": {"like", "likes"}, "share": {"share"}, "subscribe": {"subscribe", "subscribed"},
              "notify": {"notification", "notifications", "bell"}}  # fmt: skip
+LABEL_GAP = 16  # design pixels between a part label and a labelled terminal recording below it (scene.js partLabel)
+PART_LABEL = "Part"  # a scene's part label names its kind, "Question 2 of 5: ...", or this by default
 LINK_AT = "description"  # a kit or repo link appears at this word unless the scene names its own link_at
 REPO = re.compile(r"[\w.-]+/[\w.-]+")  # a repo card's repo: owner/name
 SIDES = ["left", "right"]
@@ -551,6 +564,8 @@ def scene_cues(scene: dict, index: int, words: list[dict], narration: float, siz
         "motion": MOTION,
         "floor": round(size[1] * (1 - CAPTION_TOP)) + FLOOR_GAP if size[1] > size[0] else FLOOR,
     }
+    if "part" in scene:
+        cues["part"] = {"text": part_label(scene["part"])}
     if scene["kind"] == "kit":
         return cues | kit_cues(scene, words)
     if scene["kind"] == "repo":
@@ -596,6 +611,11 @@ def scene_cues(scene: dict, index: int, words: list[dict], narration: float, siz
         return cues | code_view(scene["code"], code, scene.get("marks"), words, narration, rows=ROWS[tuple(size)],
                                 typed=index != 1, scene=index, span=scene.get("lines"))  # fmt: skip
     return cues | {"items": cue_times(items(scene), words)}
+
+
+def part_label(part: dict) -> str:
+    """A scene's part label: "<label> <n> of <of>: <title>", label PART_LABEL by default."""
+    return f"{part.get('label', PART_LABEL)} {part['n']} of {part['of']}: {part['title']}"
 
 
 def split_hook(scene: dict, words: list[dict]) -> float:
@@ -793,7 +813,7 @@ def layout_problems(scene: int, checked: dict, problems: list[dict]) -> list[str
 def texts(cues: dict) -> list[dict]:
     """A drawn scene's on-screen texts with when each shows, seconds from its clip's start, for assemble.py's caption
     rule: big for spoken text shown large (a split's hook until it leaves, a title's visual, each point), else the
-    heading, mark notes, compare headings and items, intro texts, kit use lines (until the next file lights) and
+    heading, a part label (from 0), mark notes, compare headings and items, intro texts, kit use lines (until the next file lights) and
     takeaways, and repo and kit file names, each from its cue to the scene's end."""
     end, kind = round(cues["seconds"], 3), cues["kind"]
 
@@ -801,6 +821,8 @@ def texts(cues: dict) -> list[dict]:
         return {"text": text, "from": round(start, 3), "until": round(until, 3), "big": big}
 
     found = [shown(cues["heading"]["text"], cues["heading"]["at"])]
+    if "part" in cues:
+        found.append(shown(cues["part"]["text"], 0.0))
     if "hook" in cues:
         found.append(shown(cues["hook"]["text"], 0.0, cues["hook"]["until"], big=True))
     if kind == "title" and cues["items"]:
@@ -944,26 +966,57 @@ def encode_command(frames: Path, out: Path) -> list[str]:
     ]  # fmt: skip
 
 
-def clip_command(demo: Path, start: float, seconds: float, size, background: str, out: Path) -> list[str]:
+def clip_command(demo: Path, start: float, seconds: float, size, background: str, out: Path, label=None) -> list[str]:
     """ffmpeg cutting seconds of the VHS recording from start, fitted into size, its final frame held to the end,
-    faded in and out."""
+    faded in and out. With label, (a transparent PNG at size, the scene's part label, and its bottom in pixels), the
+    recording fits instead below the label (label_area) and the label is overlaid, so it covers none of it."""
     width, height = size
-    filters = ",".join(
-        [
-            f"fps={FPS}",
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease",
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x{background.lstrip('#')}",
-            "setsar=1",
-            f"tpad=stop_mode=clone:stop_duration={seconds:.3f}",
-            f"fade=t=in:st=0:d={FADE}",
-            f"fade=t=out:st={seconds - FADE:.3f}:d={FADE}",
-        ]
-    )
+    left, top, right, bottom = label_area(size, label[1]) if label else (0, 0, width, height)
+    box_w, box_h = right - left, bottom - top
+    scale = f"scale={box_w}:{box_h}:force_original_aspect_ratio=decrease"
+    fit = [
+        f"fps={FPS}",
+        scale if label is None else f"{scale}:force_divisible_by=2",
+        f"pad={width}:{height}:(ow-iw)/2:{top}+({box_h}-ih)/2:color=0x{background.lstrip('#')}"
+        if label
+        else f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x{background.lstrip('#')}",
+        "setsar=1",
+        f"tpad=stop_mode=clone:stop_duration={seconds:.3f}",
+    ]
+    fades = [f"fade=t=in:st=0:d={FADE}", f"fade=t=out:st={seconds - FADE:.3f}:d={FADE}"]
+    inputs = ["-ss", f"{start:.3f}", "-i", str(demo)]
+    if label is None:
+        video = ["-vf", ",".join(fit + fades)]
+    else:
+        inputs += ["-i", str(label[0])]
+        video = ["-filter_complex", f"[0:v]{','.join(fit)}[clip];[clip][1:v]overlay=0:0,{','.join(fades)}"]
     return [
-        "ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(demo), "-vf", filters,
+        "ffmpeg", "-v", "error", "-y", *inputs, *video,
         "-t", f"{seconds:.3f}", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", str(CRF),
         "-pix_fmt", "yuv420p", str(out),
     ]  # fmt: skip
+
+
+def label_area(size, label_bottom: float) -> tuple[int, int, int, int]:
+    """Where a labelled terminal recording fits, (left, top, right, bottom) in pixels: below the part label by
+    LABEL_GAP, down to the drawn scenes' floor, inside their side padding (scene.css --pad)."""
+    width, height = size
+    u, wide = min(size) / 1080, width > height
+    pad = round((80 if wide else 60) * u)
+    floor = FLOOR if wide else round(height * (1 - CAPTION_TOP)) + FLOOR_GAP
+    return pad, math.ceil(label_bottom + LABEL_GAP * u), width - pad, height - floor
+
+
+def label_cues(scene: dict, size, config: dict) -> dict:
+    """The cues of a terminal recording's part label page (references/part.html): the scene's heading, unseen, so
+    the label sits where a drawn scene's would."""
+    width, height = size
+    return {
+        "kind": "part", "width": width, "height": height, "fps": FPS, "seconds": 1.0, "lead": LEAD, "fade": FADE,
+        "brand": config["name"], "heading": {"text": scene["heading"], "at": 0.0}, "palette": palette(config),
+        "motion": MOTION, "floor": round(height * (1 - CAPTION_TOP)) + FLOOR_GAP if height > width else FLOOR,
+        "part": {"text": part_label(scene["part"])},
+    }  # fmt: skip
 
 
 def script_problems(script) -> list[str]:
@@ -981,6 +1034,10 @@ def script_problems(script) -> list[str]:
         for field in ["heading", *TEXT_FIELDS.get(scene["kind"], [])]:
             if not _text(scene.get(field)):
                 problems.append(f"scene {index}: {field}: must be a non-empty string")
+        if "part" in scene and not _part_ok(scene["part"]):
+            problems.append(
+                f"scene {index}: part: must be {{n, of, title, optional label}}, integers with 1 <= n <= of"
+            )
         if scene["kind"] == "code":
             problems += [f"scene {index}: {p}" for p in range_problems(scene) + mark_problems(scene)]
         if scene["kind"] == "split":
@@ -1009,6 +1066,13 @@ def script_problems(script) -> list[str]:
         if scene["kind"] == "cta" and not (valid and len(set(actions)) == len(actions)):
             problems.append(f"scene {index}: actions: must be a list of like, share, subscribe, or notify, each once")
     return problems
+
+
+def _part_ok(part) -> bool:
+    """Whether a scene's part is {n, of, title, optional label}: integers with 1 <= n <= of, non-empty texts."""
+    if not (isinstance(part, dict) and all(type(part.get(k)) is int for k in ("n", "of"))):
+        return False
+    return 1 <= part["n"] <= part["of"] and _text(part.get("title")) and _text(part.get("label", PART_LABEL))
 
 
 def kit_problems(scene: dict) -> list[str]:
@@ -1105,6 +1169,7 @@ def mark_problems(holder: dict, where: str = "marks") -> list[str]:
 Transcribe = Callable[[Path], dict]
 Shoot = Callable[[str, tuple[int, int], int, Path, list[float]], tuple[dict, list[dict]]]
 Run = Callable[[list[str]], None]
+Draw = Callable[[str, tuple[int, int], Path], float]
 Probe = Callable[[Path], float]
 
 
@@ -1175,6 +1240,29 @@ def chrome(html: str, size: tuple[int, int], frames: int, folder: Path, checks: 
     return checked, problems
 
 
+def chrome_still(html: str, size: tuple[int, int], out: Path) -> float:
+    """The part label page drawn once in the system Chrome as out, a PNG with alpha; the label's bottom in pixels."""
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="chrome", args=CHROME_ARGS)
+        except PlaywrightError as error:
+            raise ToolError(f"Chrome did not start; install Google Chrome ({str(error).splitlines()[0]})") from None
+        try:
+            tab = browser.new_page(viewport={"width": size[0], "height": size[1]})
+            tab.set_content(html)
+            if tab.evaluate("window.ready") is not True:
+                raise ToolError("the label's fonts did not load in Chrome; check the font files (README, Setup)")
+            tab.screenshot(path=str(out), omit_background=True)
+            return tab.evaluate("document.getElementById('part').getBoundingClientRect().bottom")
+        except PlaywrightError as error:
+            raise ToolError(f"Chrome failed on the part label ({str(error).splitlines()[0]})") from None
+        finally:
+            browser.close()
+
+
 def read_json(path: Path, missing: str):
     try:
         return json.loads(path.read_text())
@@ -1221,7 +1309,7 @@ def read_codes(script: dict, video: Path, config: dict, root: Path) -> dict[str,
     return codes
 
 
-def render(video: Path, script: dict, config: dict, root: Path, transcribe, shoot, run, probe) -> dict:
+def render(video: Path, script: dict, config: dict, root: Path, transcribe, shoot, run, probe, draw) -> dict:
     """Every scene of the video into render/scenes/NN.mp4; the report of what was rendered."""
     wavs = [video / "narration" / f"{index:02d}.wav" for index in range(1, len(script["scenes"]) + 1)]
     narrations = [narration_seconds(wav) for wav in wavs]
@@ -1248,8 +1336,13 @@ def render(video: Path, script: dict, config: dict, root: Path, transcribe, shoo
     for scene in scenes:
         clip = out / f"{scene['scene']:02d}.mp4"
         if scene["source"] == "demo":
-            source = video / scene["clip"]
-            run(clip_command(source, scene["start"], scene["seconds"], size, background, clip))
+            source, spec = video / scene["clip"], script["scenes"][scene["scene"] - 1]
+            with tempfile.TemporaryDirectory() as scratch:
+                label = None
+                if "part" in spec:
+                    png = Path(scratch) / "part.png"
+                    label = (png, draw(page(label_cues(spec, size, config), fonts), size, png))
+                run(clip_command(source, scene["start"], scene["seconds"], size, background, clip, label))
         else:
             with tempfile.TemporaryDirectory() as frames:
                 checks = layout_times(scene["cues"], scene["frames"])
@@ -1281,6 +1374,7 @@ def main(
     shoot: Shoot = chrome,
     run: Run = ffmpeg,
     probe: Probe = ffprobe,
+    draw: Draw = chrome_still,
     root: Path = REPO_ROOT,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1293,7 +1387,7 @@ def main(
         script = read_json(video / "script.json", "missing; write-video-script writes it")
         if problems := script_problems(script):
             raise BadInput(f"{video / 'script.json'}:\n  " + "\n  ".join(problems))
-        report = render(video, script, channel.config, root, transcribe, shoot, run, probe)
+        report = render(video, script, channel.config, root, transcribe, shoot, run, probe, draw)
         (video / "render" / "scenes.json").write_text(json.dumps(report, indent=1) + "\n")
     except (BadInput, youtube_channel.ChannelError) as error:
         print(f"error: {error}", file=sys.stderr)

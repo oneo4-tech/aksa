@@ -60,6 +60,9 @@ def files(root, scenes=SCENES, kind="long-form", seconds=(2.0, 3.0), demo=False,
     return folder
 
 
+LABEL_BOTTOM = {(1920, 1080): 240.4, (1080, 1920): 330.0}  # where scene.js puts a part label's bottom
+
+
 class Fakes:
     """whisper hearing the given words (by default each scene's say, a word every 0.3 s), Chrome recording each page,
     ffmpeg writing its output file."""
@@ -69,6 +72,7 @@ class Fakes:
         self.pages, self.commands, self.demo_seconds = [], [], demo_seconds
         self.lengths = lengths or {}  # recording file name -> its length in seconds
         self.layout = layout or {}  # scene number -> ({check time: boxes}, problems); none by default
+        self.labels = []  # each terminal part label page drawn as a transparent PNG
 
     def transcribe(self, wav):
         number = int(Path(wav).stem)
@@ -80,6 +84,12 @@ class Fakes:
     def shoot(self, html, size, frames, folder, checks):
         self.pages.append({"html": html, "size": size, "frames": frames, "checks": checks})
         return self.layout.get(cues(self.pages[-1])["scene"], ({}, []))
+
+    def draw(self, html, size, out):
+        """Chrome drawing the label page as a PNG; the label's bottom, in pixels (LABEL_BOTTOM by frame size)."""
+        self.labels.append({"html": html, "size": size, "out": out})
+        Path(out).write_bytes(b"png")
+        return LABEL_BOTTOM[size]
 
     def run(self, command):
         self.commands.append(command)
@@ -106,6 +116,7 @@ def run(root, fakes, capsys):
         shoot=fakes.shoot,
         run=fakes.run,
         probe=fakes.probe,
+        draw=fakes.draw,
         root=root,
     )
     out = capsys.readouterr()
@@ -1424,3 +1435,84 @@ def test_the_alignment_report_gives_each_drawn_scenes_longest_still_gap_flagged_
     scenes = render.plan(script, [narration], heard, CONFIG, CODES, None)
     report = render.alignment(script, scenes, heard)
     assert f"\n{line}\n" in report, report
+
+
+# A numbered walkthrough's part label (#113, #93 item 11): "Question 2 of 5: Who really uses it?" on every scene of a part.
+PART = {"n": 2, "of": 5, "title": "Who really uses it?"}
+
+
+@pytest.mark.parametrize("part", [PART, PART | {"n": 5, "label": "Question"}])
+def test_a_scene_may_name_its_part(part):
+    assert render.script_problems({"type": "long-form", "scenes": [SCENES[0] | {"part": part}]}) == []
+
+
+@pytest.mark.parametrize(
+    "part",
+    [PART | {"n": 0}, PART | {"n": 6}, PART | {"n": "2"}, PART | {"of": True}, PART | {"title": ""},
+     {"n": 2, "of": 5}, PART | {"label": " "}, [2, 5, "Who really uses it?"]],
+)  # fmt: skip
+def test_an_invalid_part_is_refused_naming_its_fields(part):
+    problems = render.script_problems({"type": "long-form", "scenes": [SCENES[0] | {"part": part}]})
+    assert problems == ["scene 1: part: must be {n, of, title, optional label}, integers with 1 <= n <= of"]
+
+
+@pytest.mark.parametrize(
+    "part, text",
+    [
+        (PART, "Part 2 of 5: Who really uses it?"),
+        (PART | {"label": "Question"}, "Question 2 of 5: Who really uses it?"),
+    ],
+)
+def test_a_drawn_scene_with_a_part_shows_its_label_from_the_first_frame_and_lists_it_in_texts(part, text):
+    scenes = [FILLER, BRIDGED | {"part": part}]
+    planned = bridge_plan(scenes)
+    assert "part" not in planned[0]["cues"]
+    shown = planned[1]["cues"]
+    assert shown["part"] == {"text": text}
+    assert {"text": text, "from": 0.0, "until": round(shown["seconds"], 3), "big": False} in render.texts(shown)
+
+
+@pytest.mark.parametrize("kind, size", [("long-form", (1920, 1080)), ("short", (1080, 1920))])
+def test_a_terminal_recording_with_a_part_plays_with_its_label_overlaid_from_a_transparent_png(
+    tmp_path, fonts, capsys, kind, size
+):
+    labelled = TERMINAL | {"part": PART | {"label": "Question"}}
+    folder = files(tmp_path, scenes=[TERMINAL, labelled], kind=kind, seconds=(2.0, 2.0), clips=2)
+    fakes = Fakes(lengths={"demo-1.mp4": 1.0, "demo-2.mp4": 1.0})
+    assert run(tmp_path, fakes, capsys)[0] == 0
+    [label] = fakes.labels  # only the labelled scene's label is drawn
+    shown = cues(label)
+    assert (shown["kind"], shown["part"], shown["heading"]["text"]) == (
+        "part",
+        {"text": "Question 2 of 5: Who really uses it?"},
+        "Run it",
+    )
+    assert label["size"] == size and (shown["width"], shown["height"]) == size
+    plain, overlaid = fakes.commands
+    assert "-filter_complex" not in plain and plain.count("-i") == 1
+    assert overlaid[overlaid.index("-i") + 1] == str(folder / "demo-2.mp4")
+    assert overlaid[overlaid.index("-i", overlaid.index("-i") + 1) + 1] == str(label["out"])
+    graph = overlaid[overlaid.index("-filter_complex") + 1]
+    assert "tpad=stop_mode=clone" in graph and graph.index("overlay=0:0") < graph.index("fade=t=in")
+    assert overlaid[-1] == str(folder / "render" / "scenes" / "02.mp4")
+
+
+@pytest.mark.parametrize(
+    "size, box, top",
+    [((1920, 1080), "1760:733", 257), ((1080, 1920), "960:843", 346)],
+)
+def test_a_labelled_terminal_recording_fits_below_its_label_inside_the_side_padding_and_floor(
+    tmp_path, fonts, capsys, size, box, top
+):
+    # #113 verify F1: on 16:9 the label covered the recording's third output line.
+    kind = "long-form" if size[0] > size[1] else "short"
+    files(tmp_path, scenes=[TERMINAL, TERMINAL | {"part": PART}], kind=kind, seconds=(2.0, 2.0), clips=2)
+    fakes = Fakes(lengths={"demo-1.mp4": 1.0, "demo-2.mp4": 1.0})
+    assert run(tmp_path, fakes, capsys)[0] == 0
+    plain, labelled = fakes.commands
+    filters = plain[plain.index("-vf") + 1]  # a scene without a part keeps the full-frame fit
+    assert f"scale={size[0]}:{size[1]}:force_original_aspect_ratio=decrease" in filters
+    graph = labelled[labelled.index("-filter_complex") + 1]
+    assert f"scale={box}:force_original_aspect_ratio=decrease:force_divisible_by=2" in graph
+    height = int(box.split(":")[1])
+    assert f"pad={size[0]}:{size[1]}:(ow-iw)/2:{top}+({height}-ih)/2:" in graph

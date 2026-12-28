@@ -318,6 +318,15 @@ def test_a_terminal_scene_may_name_the_steps_it_records(tmp_path, capsys):
     assert (code, err) == (0, "")
 
 
+@pytest.mark.parametrize("part", [{"n": 2, "of": 5, "title": "Who uses it?"},
+                                  {"n": 5, "of": 5, "title": "Who reviews it?", "label": "Question"}])  # fmt: skip
+def test_a_scene_may_name_its_part_of_a_numbered_walkthrough(tmp_path, capsys, part):
+    # #93 item 11: every scene of a numbered part keeps its number and title on screen.
+    files(tmp_path, script([SPLIT, scene(part=part), scene(kind="terminal", part=part), FIX, KIT, CLOSE]))
+    code, _, err = run(tmp_path, capsys)
+    assert (code, err) == (0, "")
+
+
 def test_digits_and_code_stay_allowed_in_a_code_scene(tmp_path, capsys):
     code_scene = {"kind": "code", "heading": "The tests", "code": "demo/test_discount_ai.py", "say": SAY, "claims": []}
     files(tmp_path, script([SPLIT, code_scene, FIX, KIT, CLOSE]))
@@ -1303,6 +1312,20 @@ def test_every_problem_is_named_at_once(tmp_path, capsys):
         (script([split(hook=" ".join(["word"] * 9))]), "scene 1: hook: must be 2-8 words"),
         (script([scene(hook="Both tests pass")]), "scene 1: hook: only a split scene has a hook"),
         (script([scene(steps=[1])]), "scene 1: steps: only a terminal scene has steps"),
+        *[
+            (script([scene(part=part)]), "scene 1: part: must be {n, of, title, optional label}")
+            for part in [
+                {"n": 0, "of": 5, "title": "Who uses it?"},
+                {"n": 6, "of": 5, "title": "Who uses it?"},
+                {"n": "2", "of": 5, "title": "Who uses it?"},
+                {"n": True, "of": 5, "title": "Who uses it?"},
+                {"n": 2, "of": 5.0, "title": "Who uses it?"},
+                {"n": 2, "of": 5, "title": " "},
+                {"n": 2, "of": 5},
+                {"n": 2, "of": 5, "title": "Who uses it?", "label": ""},
+                [2, 5, "Who uses it?"],
+            ]
+        ],
         *[
             (script([scene(kind="terminal", steps=steps)]), "scene 1: steps: must be a non-empty increasing list")
             for steps in [[], [0], [2, 1], [1, 1], ["1"], [True], 1, "1, 2"]

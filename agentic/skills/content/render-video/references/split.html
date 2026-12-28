@@ -59,6 +59,7 @@ function build() {
     // The hook from the first frame, fitted to its band, fading as the first sentence ends.
     const text = make('div', 'hook', hook.text, $('camera')), span = document.createRange();
     boxed(text, 'hook');
+    if (CUES.part) text.style.bottom = CUES.height - $('part').offsetTop + 'px';  // the band ends above the part label
     span.selectNodeContents(text);
     const lines = () => Math.round(span.getBoundingClientRect().height / parseFloat(getComputedStyle(text).lineHeight));
     for (let size = parseFloat(getComputedStyle(text).fontSize); size > 8 && (lines() > 2

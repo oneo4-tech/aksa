@@ -292,10 +292,26 @@ function frame() {
   }
   $('heading').textContent = CUES.heading.text;
   boxed($('heading'), 'heading');
+  if (CUES.part) partLabel(u);
   enter($('heading'), CUES.heading.at, 'up');
   at($('camera'), [{ transform: 'scale(1)' }, { transform: 'scale(1.04)' }], 0, CUES.seconds, { easing: 'linear' });
   at($('stage'), [{ opacity: 0 }, { opacity: 1 }], 0, CUES.fade);
   at($('stage'), [{ opacity: 1 }, { opacity: 0 }], CUES.seconds - CUES.fade, CUES.fade, { fill: 'forwards' });
+}
+
+// A numbered part's label (CUES.part), "Question 2 of 5: Who really uses it?": a chip shown from the first frame in the
+// free space under the heading, drifting with the camera. Content that would start above the chip's bottom (a panel,
+// a column, a split's sides) starts 16 design pixels below it, and a split's hook band ends above it (split.html).
+function partLabel(u) {
+  const heading = $('heading'), label = make('div', 'part', CUES.part.text);
+  label.id = 'part';
+  heading.after(label);
+  label.style.top = heading.offsetTop + heading.offsetHeight + 16 * u + 'px';  // clear of the heading's entrance slide
+  boxed(label, 'part');
+  const end = label.offsetTop + label.offsetHeight + 16 * u;
+  [...$('camera').children].forEach(n => {
+    if (n !== label && !n.matches('.grid, .brand, h1, .veil') && n.offsetTop < end) n.style.top = end + 'px';
+  });
 }
 
 // The layout render.py checks (layout_times, overlaps): problems found while building the scene, each {at, text},

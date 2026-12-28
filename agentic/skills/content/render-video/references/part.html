@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- A terminal recording's part label (render.py label_cues): only the label chip, where a drawn scene puts it
+     under its heading (partLabel in scene.js), on a transparent page; the heading and brand are laid out but
+     unseen. render.py draws it once as a PNG and overlays it on the recording. render.py fills the placeholders. -->
+<meta charset="utf-8">
+<style>
+/*{{fonts}}*/
+/*{{css}}*/
+html, body { background: transparent; }
+h1, .brand { visibility: hidden; }
+</style>
+<body data-kind="part">
+<div id="stage"><div id="camera">
+  <div class="brand" id="brand"></div>
+  <h1 id="heading"></h1>
+</div></div>
+<script>
+/*{{cues}}*/
+/*{{js}}*/
+// A still: no fade, drift, or entrance, so the label shows whole and in place.
+function build() {
+  document.getAnimations().forEach(a => a.cancel());
+}
+</script>
+</body>
