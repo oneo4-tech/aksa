@@ -7,7 +7,7 @@ Reads channel.yaml's demos: {repo, path}: the public repository (owner/name) and
 clone at .projects/content/<path>/, and the video's verified citations, videos/<N>/citations.json
 from research-video. Creates <clone>/<N>-<SLUG>/ with:
 
-  README.md    title (the content issue's), what it proves (TEXT), how to run, a Video section
+  README.md    title (the video's script.json title when present, else the content issue's), what it proves (TEXT), how to run, a Video section
                (the line VIDEO_PENDING, which package-video fills with the published video's
                link, the channel's link from channel.yaml url, and the folder's own link) and
                a Sources section (each claim, its quoted line, and its text-fragment link),
@@ -20,7 +20,7 @@ from research-video. Creates <clone>/<N>-<SLUG>/ with:
                prints a blank line before each "# comment" step and none between a comment and its
                command, so each step reads as a group; a code-changing step prints the change
   ai-kit/      what the viewer gives their AI coding agent, the video's tester questions as rules:
-    AGENTS.md                  each RULE as a bullet, to paste into AGENTS.md, CLAUDE.md, Cursor
+    AGENTS.md                  under the same title, each RULE as a bullet, to paste into AGENTS.md, CLAUDE.md, Cursor
                                or Copilot instructions, from references/kit-agents.md
     skills/<SKILL>/SKILL.md    an Agent Skill (name, description) that answers each rule
                                before the agent accepts its work, from references/kit-skill.md
@@ -34,7 +34,7 @@ repository, a repository that does not exist on GitHub (the owner creates it onc
 it), and citations missing or not all verified (research-video's evidence.py). It only reads GitHub; it never creates a repository, commits, or pushes.
 
 Exit codes: 0 created, 1 a GitHub or file error, 2 bad input (an invalid channel, slug, or an
-issue that is not this channel's, a SKILL not lowercase verb-object such as check-test-can-fail,
+issue that is not this channel's, an unreadable videos/<N>/script.json, a SKILL not lowercase verb-object such as check-test-can-fail,
 a blank RULE), 3 refused.
 """
 
@@ -109,6 +109,18 @@ def verified_claims(path: Path) -> list[dict]:
     return claims
 
 
+def script_title(path: Path) -> str | None:
+    """The video's script.json title, or None when there is no script or no title yet."""
+    try:
+        script = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as error:
+        raise BadInput(f"{path}: script.json is not valid JSON ({error}); fix it or move it aside") from None
+    title = script.get("title") if isinstance(script, dict) else None
+    return title.strip() if isinstance(title, str) and title.strip() else None
+
+
 def with_video(readme: str, url: str, claims: list[dict]) -> str:
     """The README with its Video line linking url and its Sources section rebuilt from claims."""
     lines = readme.split("\n")
@@ -145,13 +157,15 @@ def scaffold(
         raise Refused(f"{folder.relative_to(root)} already exists; continue it or pick another slug")
     if not gh.repo_exists(repo):
         raise Refused(f"{repo} does not exist on GitHub; the owner creates it once (public, MIT) and clones it")
-    claims = verified_claims(youtube_channel.workspace(channel, root) / "videos" / str(number) / "citations.json")
+    video = youtube_channel.workspace(channel, root) / "videos" / str(number)
+    claims = verified_claims(video / "citations.json")
+    title = script_title(video / "script.json")
     issue = gh.issue_link(number)
     if config["labels"]["channel"] not in issue["labels"]:
         raise BadInput(f"#{number} is not a content issue of {channel} (no {config['labels']['channel']} label)")
     link = f"https://github.com/{repo}/tree/main/{folder.name}"
     values = {
-        "title": issue["title"],
+        "title": title or issue["title"],
         "channel": config["name"],
         "channel_url": config["url"],
         "proves": proves.strip(),

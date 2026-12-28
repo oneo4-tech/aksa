@@ -4,7 +4,7 @@ Checked: {{date of the last evidence.py run}}. Angle: {{the idea card's claim an
 
 ## Sources
 
-- [S1] {{official docs | specification | source repository | release notes | changelog | RST author's site}}: {{title}}, {{https://...}} ({{version, release, or published date; or "version not stated"}})
+- [S1] {{official docs | specification | source repository | release notes | changelog | study}}: {{title}}, {{https://...}} ({{version, release, or published date; or "version not stated"}})
 
 ## Claims
 

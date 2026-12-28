@@ -6,7 +6,9 @@ CARD is an idea card, a JSON file with these fields (REQUIRED):
 
   title            the working title, challenge style
   pillar           the channel pillar it serves
-  rst_concept      the Rapid Software Testing concept it applies
+  concept          the tester's mindset idea it teaches, such as "an agent cannot know the human
+                   requirement it was never told"
+  example          the example's domain, such as "dental clinic appointment reminders"
   claim            the mainstream claim it examines
   tester_question  the question a tester asks that the mainstream take skips
   proof            what the demo shows on screen
@@ -23,6 +25,12 @@ CARD is an idea card, a JSON file with these fields (REQUIRED):
 It prints JSON (score, the closest relevant videos in search order with views,
 views per day, minutes, published date, title, channel, and url) and writes the
 card as Markdown next to CARD (CARD with .md), the brief for content_issue.py new.
+The Markdown also lists each past video of the channel (videos/<n>/idea-card.json in
+the workspace, other than CARD) whose concept or example shares a key word with the
+card's (KEY_LETTERS letters or more, not in STOP_WORDS, a plural or possessive s
+dropped), and names past cards without a concept or example, which are not compared.
+A card with a lens-named concept field (any field ending in RETIRED_SUFFIX) is refused,
+naming concept and example, which replace it.
 
 YouTube Data API v3: search.list (type video) then videos.list (statistics and
 duration), with the API key in the GOOGLE_CLOUD_API_KEY environment variable, read
@@ -31,8 +39,8 @@ query's results are cached in the channel workspace, one file per exact query,
 research/competition-cache/<query slug>-<query hash>.json, and a query cached
 today calls YouTube no more; the key is needed only for a query not cached today.
 
-Exit codes: 0 done, 1 YouTube or file error, 2 bad input (an invalid card or
-channel, or the key missing).
+Exit codes: 0 done, 1 YouTube or file error, 2 bad input (an invalid card, such
+as one with a retired lens field, or channel, or the key missing).
 """
 
 import argparse
@@ -64,8 +72,21 @@ WEIGHTS = {"lens": 3, "proof": 3, "freshness": 2, "audience_pull": 2, "distinctn
 MAX_SCORE = 5 * sum(WEIGHTS.values())
 PARK = 40
 
-TEXT = ["title", "pillar", "rst_concept", "claim", "tester_question", "proof", "hook", "query"]
+TEXT = ["title", "pillar", "concept", "example", "claim", "tester_question", "proof", "hook", "query"]
 REQUIRED = TEXT + ["format", "sources", "risks", "scores", "anchors"]
+# A concept field named for a testing school's lens, <lens>_concept, is retired (#93 item 3): refused, naming this.
+RETIRED_SUFFIX = "_concept"
+REPLACEMENT = "concept (the tester's mindset idea) and example (the example's domain)"
+
+# Past videos close to a card: they share a key word in their concept or example.
+VIDEOS = Path("videos")
+KEY_LETTERS = 4
+STOP_WORDS = {
+    "about", "after", "also", "been", "before", "does", "each", "every", "from", "have", "into", "just",
+    "more", "most", "only", "over", "same", "some", "than", "that", "their", "them", "then", "there",
+    "they", "this", "what", "when", "where", "which", "while", "will", "with", "without", "your",
+    "test", "testing", "tester",
+}  # fmt: skip
 
 Http = Callable[[str, dict], dict]
 
@@ -86,7 +107,8 @@ def card_problems(card) -> list[str]:
     """Every missing or invalid field of an idea card, as 'field: problem'."""
     if not isinstance(card, dict):
         return ["card: must be a JSON object"]
-    problems = [f"{field}: missing" for field in REQUIRED if field not in card]
+    problems = [f"{field}: retired; use {REPLACEMENT}" for field in card if field.endswith(RETIRED_SUFFIX)]
+    problems += [f"{field}: missing" for field in REQUIRED if field not in card]
     for field in TEXT:
         if field in card and not (isinstance(card[field], str) and card[field].strip()):
             problems.append(f"{field}: must be a non-empty string")
@@ -151,6 +173,32 @@ def closest(videos: list[dict], anchors: list[list[str]], today: datetime.date, 
     return [video_row(v, today) for v in kept[:top]]
 
 
+def key_words(text: str) -> set[str]:
+    """The words of text that name its topic: long enough, not a stop word, a plural or possessive s dropped."""
+    words = set()
+    for word in re.findall(r"[a-z0-9]+(?:'s)?", text.lower()):
+        word = word.removesuffix("'s")
+        if word.endswith("s") and not word.endswith("ss"):
+            word = word[:-1]
+        if len(word) >= KEY_LETTERS and word not in STOP_WORDS:
+            words.add(word)
+    return words
+
+
+def close_videos(card: dict, past: dict[int, dict]) -> tuple[list[str], list[int]]:
+    """Past videos sharing a key word with the card's concept or example, as '#<n>: <concept> / <example>'
+    lines, and the past videos whose card has no concept or example to compare."""
+    keys = key_words(card["concept"] + " " + card["example"])
+    close, missing = [], []
+    for number, other in sorted(past.items()):
+        concept, example = other.get("concept"), other.get("example")
+        if not (isinstance(concept, str) and isinstance(example, str)):
+            missing.append(number)
+        elif keys & key_words(concept + " " + example):
+            close.append(f"#{number}: {concept} / {example}")
+    return close, missing
+
+
 def slug(query: str) -> str:
     """A readable file name, with a hash of the exact query so no two queries share one."""
     readable = re.sub(r"[^a-z0-9]+", "-", query.lower()).strip("-")[:80] or "query"
@@ -159,6 +207,12 @@ def slug(query: str) -> str:
 
 def markdown(card: dict, result: dict) -> str:
     s = result["score"]
+    past = [f"- {line}" for line in result["past"]] or [
+        "No past video shares a key word with this card's concept or example."
+    ]
+    if result["uncompared"]:
+        numbers = ", ".join(f"#{n}" for n in result["uncompared"])
+        past += ["", f"Not compared, no concept or example on their card: {numbers}."]
     lines = [
         f"# {card['title']}",
         "",
@@ -168,7 +222,8 @@ def markdown(card: dict, result: dict) -> str:
             f"| {label} | {str(card[field]).replace('|', '/')} |"
             for label, field in [
                 ("Pillar", "pillar"),
-                ("RST concept", "rst_concept"),
+                ("Concept", "concept"),
+                ("Example", "example"),
                 ("Claim", "claim"),
                 ("Tester's question", "tester_question"),
                 ("Proof", "proof"),
@@ -192,6 +247,10 @@ def markdown(card: dict, result: dict) -> str:
         *(f"| {f} | {w} | {card['scores'][f]} | {w * card['scores'][f]} |" for f, w in WEIGHTS.items()),
         "",
         f"Total {s['total']} / {s['max']}{', parked (under ' + str(PARK) + ')' if s['parked'] else ''}.",
+        "",
+        "## Past videos close in concept or example",
+        "",
+        *past,
         "",
         "## Closest YouTube videos",
         "",
@@ -296,6 +355,20 @@ def read_card(path: Path) -> dict:
     return card
 
 
+def past_cards(workspace: Path, card_path: Path) -> dict[int, dict]:
+    """Each past video's idea card in the workspace, by video number, other than the card itself."""
+    cards = {}
+    for path in sorted((workspace / VIDEOS).glob("*/idea-card.json")):
+        if not path.parent.name.isdigit() or path.resolve() == card_path.resolve():
+            continue
+        try:
+            card = json.loads(path.read_text())
+        except json.JSONDecodeError as error:
+            raise BadInput(f"{path}: not valid JSON ({error}); fix the past card") from None
+        cards[int(path.parent.name)] = card if isinstance(card, dict) else {}
+    return cards
+
+
 def main(
     argv: list[str] | None = None,
     http: Http = fetch,
@@ -311,6 +384,7 @@ def main(
     try:
         card = read_card(args.card)
         workspace = youtube_channel.load(args.channel, root).workspace
+        close, uncompared = close_videos(card, past_cards(workspace, args.card))
         videos = cached_search(card["query"], workspace / CACHE, http, today)
         result = {
             "title": card["title"],
@@ -319,7 +393,7 @@ def main(
             "searched": today.isoformat(),
             "videos": closest(videos, card["anchors"], today, args.top),
         }
-        args.card.with_suffix(".md").write_text(markdown(card, result))
+        args.card.with_suffix(".md").write_text(markdown(card, result | {"past": close, "uncompared": uncompared}))
     except (BadInput, youtube_channel.ChannelError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
