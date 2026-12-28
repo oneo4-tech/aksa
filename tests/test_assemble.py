@@ -1,6 +1,7 @@
 """Tests for the render-video skill's scripts/assemble.py, through main with fake whisper, Chrome, and ffmpeg."""
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -354,3 +355,36 @@ def test_a_scene_report_not_matching_the_script_is_refused(tmp_path, fonts, caps
     (folder / "script.json").write_text(json.dumps(script))
     code, _, err = run(tmp_path, Fakes(), capsys)
     assert code == 2 and "render.py" in err
+
+
+@pytest.mark.parametrize("newer", ["script.json", "narration/02.wav"])
+def test_a_clip_older_than_the_script_or_its_narration_is_refused_naming_the_scene_and_render(
+    tmp_path, fonts, capsys, newer
+):
+    # #108: a failed render left older clips, and assemble joined them into final.mp4 without warning.
+    folder = files(tmp_path)
+    clip = folder / "render" / "scenes" / "02.mp4"
+    os.utime(clip, (1000, 1000))
+    os.utime(folder / newer, (2000, 2000))
+    code, _, err = run(tmp_path, fakes := Fakes(), capsys)
+    assert code == 2 and fakes.commands == [], err
+    assert "scene 2" in err and "scene 1" not in err and newer in err and "render.py" in err, err
+
+
+def test_a_missing_clip_is_refused_naming_the_scene_and_render(tmp_path, fonts, capsys):
+    folder = files(tmp_path)
+    (folder / "render" / "scenes" / "02.mp4").unlink()
+    code, _, err = run(tmp_path, fakes := Fakes(), capsys)
+    assert code == 2 and fakes.commands == [], err
+    assert "scene 2: render/scenes/02.mp4: missing" in err and "render.py" in err, err
+
+
+def test_a_scene_report_lacking_a_script_scene_is_refused_naming_each_scene(tmp_path, fonts, capsys):
+    # #108: the script gained a scene after the last full render.
+    folder = files(tmp_path)
+    script = json.loads((folder / "script.json").read_text())
+    script["scenes"] += [script["scenes"][0], script["scenes"][1]]
+    (folder / "script.json").write_text(json.dumps(script))
+    code, _, err = run(tmp_path, fakes := Fakes(), capsys)
+    assert code == 2 and fakes.commands == [], err
+    assert "scene 3" in err and "scene 4" in err and "scene 2" not in err and "render.py" in err, err

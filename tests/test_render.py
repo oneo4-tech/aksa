@@ -1408,3 +1408,19 @@ def test_a_malformed_line_range_is_refused_on_a_code_scene_and_a_split_side(line
     script = {"type": "short", "scenes": [RANGED | {"lines": lines}, SPLIT | {"left": side}]}
     problem = "lines: must be [first, last], line numbers from 1 with first <= last"
     assert render.script_problems(script) == [f"scene 1: {problem}", f"scene 2: left: {problem}"]
+
+
+@pytest.mark.parametrize(
+    "narration, line",
+    [(2.0, "still: 1.90 s from 1.10 s"),
+     (6.0, "still: 5.90 s from 1.10 s, over STILL_MAX 3 s: no still screen over a couple of seconds (#93)")],
+)  # fmt: skip
+def test_the_alignment_report_gives_each_drawn_scenes_longest_still_gap_flagged_over_still_max(narration, line):
+    # #93 item 10, the owner: no static screen for more than a couple of seconds. Reported, never refused.
+    # A word every 0.1 s: the last point enters at "assert" (0.7 s + LEAD), the scene ends at LEAD + narration + TAIL.
+    scene = SCENES[0]
+    script = {"type": "long-form", "scenes": [scene]}
+    heard = [said(scene["say"], step=0.1)]
+    scenes = render.plan(script, [narration], heard, CONFIG, CODES, None)
+    report = render.alignment(script, scenes, heard)
+    assert f"\n{line}\n" in report, report

@@ -25,8 +25,11 @@ render/alignment.md, the alignment report for gate 3: per drawn scene, each on-s
 action) with its text, cue, heard (when its own words start), lag (cue minus heard), and the
 words said from its cue to one second after, in cue order; elements entering with the scene, not
 at words (a code view typing in or shown whole, a repo or kit card, a split's hook, a cold open's
-split panels, a link whose word is unheard), are listed as frame. A terminal scene played from a
-recording is listed as recording, timed by its tape.
+split panels, a link whose word is unheard), are listed as frame. Each drawn scene ends with its still
+line: its longest still gap (the longest time with no entrance, between consecutive cues and from the last to
+the scene's end, from its first entrance) and where it starts, flagged over STILL_MAX seconds (#93 item 10);
+render never refuses a still gap. A terminal scene played from a recording is listed as recording, timed by its
+tape.
 
 Scene kinds and their fields (lines, marks, link_at, takeaways_at, a kit file's at optional; lines counted from 1):
 
@@ -148,6 +151,7 @@ own words are heard, or a layout with text over text or code).
 
 import argparse
 import base64
+import itertools
 import json
 import math
 import os
@@ -205,6 +209,8 @@ FOCUS_HOLD = 1.2  # a code focus stays at least this long before it moves
 HOOK_MAX = 3.0  # a split's hook leaves by this many seconds into the clip (split_hook)
 HOOK_WORDS = (2, 8)  # and has this many words, fewest and most
 BLANK_MAX = 1.0  # something besides the background shows within this many seconds of a scene's start (filled)
+# #93 item 10, the owner: "no static screen for more than a couple of seconds"; alignment flags a longer still gap.
+STILL_MAX = 3.0
 STEM = 5  # a heard word names a code name sharing its first STEM letters: "rounded" names round
 JPEG_QUALITY = 92
 # Software raster: GPU raster gave slightly different pixels run to run; sRGB keeps palette colours exact.
@@ -674,11 +680,13 @@ def _cell(text: str) -> str:
 
 def alignment(script: dict, scenes: list[dict], heard: list[list[dict]]) -> str:
     """The alignment report, Markdown: per scene, each element's kind, text, cue, heard time, lag, and the words said
-    from its cue to one second after, in cue order; a terminal scene played from a recording is named only."""
+    from its cue to one second after, in cue order, then its still line (still); a terminal scene played from a
+    recording is named only."""
     lines = ["# Narration alignment", "",
              "Each on-screen element's cue against the narration, in seconds from its clip's start: heard is when its",
              "own words start, lag the cue after that, words what the narrator says from the cue to a second after.",
-             "A frame element enters with the scene, not at words."]  # fmt: skip
+             "A frame element enters with the scene, not at words. Still is the scene's longest time with no",
+             f"entrance, from its first to the scene's end, flagged over STILL_MAX {STILL_MAX:g} s."]  # fmt: skip
     for spec, scene, words in zip(script["scenes"], scenes, heard):
         title = f'## Scene {scene["scene"]}: {scene["kind"]} "{_cell(spec["heading"])}"'
         if scene["source"] == "demo":
@@ -701,7 +709,18 @@ def alignment(script: dict, scenes: list[dict], heard: list[list[dict]]) -> str:
             spoken = " ".join(w["word"] for w in words if at <= round(LEAD + w["start"], 3) <= at + 1)
             timing = "- | -" if said is None else f"{said:.2f} | {at - said:.2f}"
             lines.append(f"| {kind} | {_cell(text)} | {at:.2f} | {timing} | {spoken} |")
+        lines += ["", still(sorted(row[0] for row in rows), scene["seconds"])]
     return "\n".join(lines) + "\n"
+
+
+def still(times: list[float], end: float) -> str:
+    """A drawn scene's longest still gap, the longest time with no entrance from its first entrance to its end, and
+    where it starts; flagged over STILL_MAX, never refused."""
+    gap, start = max((b - a, a) for a, b in itertools.pairwise([*times, end]))
+    flag = (
+        f", over STILL_MAX {STILL_MAX:g} s: no still screen over a couple of seconds (#93)" if gap > STILL_MAX else ""
+    )
+    return f"still: {gap:.2f} s from {start:.2f} s{flag}"
 
 
 def staggered(cues: dict) -> dict:
