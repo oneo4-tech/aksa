@@ -38,16 +38,20 @@ step's last Sleep, and VHS's clip runs VHS_RATE clip seconds a tape second, so e
 it. Hidden tape (a Hide line to the next Show) is no clip time: VHS records nothing then. A step's last Sleep
 followed only by a hidden block, comments, or blank lines is replaced by the timed Sleep, not added to it, and the
 hidden block plays after it. The last step's Sleep holds to the scene's length (LEAD + narration + TAIL, whole
-frames) of tape, unscaled, so the clip ends a little short of the scene (render holds its last frame). A scene
+frames) of tape, unscaled, so the clip ends a little short of the scene (render holds its last frame). Each step's
+timed Sleep but the last hold ends with a VHS Wait for the demo prompt (WAIT_MAX seconds, PROMPT: a line ending in
+"$"), after any hidden block, so the next comment never types while a command prints (#93 item 14): a fast command
+costs nothing, a slow one delays the steps after it, and render refuses a clip longer than its scene. A scene
 without narration records as written.
 
-Prints each recording written. Exit codes: 0 every section recorded, 1 vhs or whisper-cli missing or failing or a
-file error, 2 bad input (an invalid channel, a missing or invalid script.json, demo.json, demo.tape, or narration
-wav, a tape without exactly one Output line before the first marker, a narrated section without a "# comment" step,
-or demo.json sections not a non-empty list of the tape's section numbers, naming the bad one, or a terminal scene's
-steps naming a step not in its section), 3 refused: the tape's section count, or a cut Short's named section count,
-differs from the script's terminal scenes (naming both counts), a narrated step's comment is unheard (naming the
-scene and the comment), or a step or the scene's end comes before the tape can reach it.
+Prints each recording written. Exit codes: 0 every section recorded, 1 vhs or whisper-cli missing or failing (a
+step's output running WAIT_MAX seconds past its hold fails vhs) or a file error, 2 bad input (an invalid channel, a
+missing or invalid script.json, demo.json, demo.tape, or narration wav, a tape without exactly one Output line
+before the first marker, a narrated section without a "# comment" step, or demo.json sections not a non-empty list
+of the tape's section numbers, naming the bad one, or a terminal scene's steps naming a step not in its section), 3
+refused: the tape's section count, or a cut Short's named section count, differs from the script's terminal scenes
+(naming both counts), a narrated step's comment is unheard (naming the scene and the comment), or a step or the
+scene's end comes before the tape can reach it.
 """
 
 import argparse
@@ -88,6 +92,13 @@ TYPING_SPEED = 0.05  # VHS's default TypingSpeed, 50ms
 # (0.92 at 640x360). This rate sits between the groups; re-measure when the media test drifts.
 VHS_RATE = 0.974
 SENTENCE_END = re.compile(r"""[.!?]["')\]]*$""")
+# The Wait ending each narrated step but the last (#93 item 14), checked with vhs 0.12.1: "Wait@<t>s /<regex>/" waits
+# until the regex matches the cursor's line (the default Line scope, not the screen), polling as it records, so a
+# matched prompt costs no time and a running command's output holds the next step. VHS trims the line's trailing
+# spaces, so the demo prompt "... $ " is matched as "$" at the line's end ("\$ $" never matches). On timeout vhs
+# fails the recording ("timeout waiting for ..."), exit 1, a ToolError here.
+WAIT_MAX = 15  # seconds a step's output may run past its hold before vhs fails the recording
+PROMPT = r"\$$"
 
 
 class BadInput(Exception):
@@ -219,6 +230,8 @@ def narrated(shared: list[str], section: list[str], scene: int, words: list[dict
                 " narration before it more time or shorten the step before it"
             )
         out += [f"Sleep {round((tape - at) * 1000)}ms", *tail]
+        if 0 < k < len(steps):
+            out.append(f"Wait@{WAIT_MAX}s /{PROMPT}/")
         if k < len(steps):
             body, tail = tail_split(steps[k])
             out += body

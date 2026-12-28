@@ -175,13 +175,31 @@ def timed_narrated(k):
     # Clip time is narration time + LEAD 0.4: steps start at 0.9 (First) and 5.4 (Now, not break at 5.8), in tape
     # time 0.9 / VHS_RATE and 5.4 / VHS_RATE, as VHS's clip runs VHS_RATE clip seconds a tape second. The tape is at
     # 0.5 s after Show; each step's last Sleep holds to the next step's tape start, the last one to the scene's 10 s
-    # unscaled (the clip ends a little short, never over).
+    # unscaled (the clip ends a little short, never over). The first step's hold ends waiting for the prompt (#93
+    # item 14).
     first, now = 0.9 / record.VHS_RATE, 5.4 / record.VHS_RATE
     sleeps = [round((first - 0.5) * 1000), round((now - first - 3.15) * 1000), round((10 - now - 2.85) * 1000)]
     assert sleeps == [424, 1470, 1606]  # at VHS_RATE 0.974; was 400, 1350, 1750 without the rate
-    narrated = NARRATED.replace("Sleep 4s", f"Sleep {sleeps[1]}ms").replace("Sleep 6s", f"Sleep {sleeps[2]}ms")
+    narrated = NARRATED.replace("Sleep 4s", f"Sleep {sleeps[1]}ms\nWait@15s /\\$$/")
+    narrated = narrated.replace("Sleep 6s", f"Sleep {sleeps[2]}ms")
     head = NARRATED_TAPE.split("# scene\n")[0].replace("Output demo.mp4", f"Output demo-{k}.mp4")
     return head + f"Sleep {sleeps[0]}ms\n" + narrated
+
+
+def test_each_narrated_step_but_the_last_waits_for_the_prompt_before_the_next_types(tmp_path, capsys):
+    # #93 item 14: the next comment never types over a command's running output (#92 scene 9).
+    video, _ = demo(tmp_path, tape=NARRATED_TAPE)
+    narrate(video, 2, 9.0)
+    code, _, err = run(tmp_path, vhs := FakeVhs(), capsys, whisper(SAID))
+    assert code == 0, err
+    lines = vhs.tapes[0]["text"].splitlines()
+    wait = f"Wait@{record.WAIT_MAX}s /{record.PROMPT}/"
+    assert wait == r"Wait@15s /\$$/" and lines.count(wait) == 1
+    at = lines.index(wait)
+    assert lines[at - 1] == "Sleep 1470ms" and lines[at + 1] == 'Type "# break the boundary" Enter'
+    assert lines[-1] == "Sleep 1606ms"  # none after the last step's hold
+    # Unnarrated sections record as written.
+    assert all("Wait" not in tape["text"] for tape in vhs.tapes[1:])
 
 
 # A hidden block (Hide ... Show), such as a restore after a mutation: VHS records nothing while hidden.
@@ -415,3 +433,24 @@ def test_real_vhs_types_each_narrated_step_as_its_sentence_starts(tmp_path, caps
     # Within the larger of 0.1 s or 2 % of the step's clip time: VHS's rate varies run to run (VHS_RATE).
     assert all(abs(t - e) <= max(0.1, 0.02 * e) for t, e in zip(typed, expected)), (typed, expected)
     assert duration <= 15.0 + 1 / 30
+
+
+@pytest.mark.media
+@pytest.mark.skipif(not (shutil.which("vhs") and shutil.which("ffmpeg")), reason="vhs or ffmpeg missing (#28)")
+def test_real_vhs_types_the_next_step_only_after_the_running_output_ends(tmp_path, capsys):
+    # #93 item 14: the alpha step's command runs 3 s, past the bravo step's planned start at 2.9 s (#92 scene 9).
+    steps = (
+        'Type "# alpha step" Enter\nType "sleep 3; echo done" Enter\nType "# bravo step" Enter\nType "echo b" Enter\n'
+    )
+    video, _ = demo(tmp_path, tape=CHANNEL_SETUP + "# scene\n" + steps, terminals=1)
+    narrate(video, 2, 9.0)
+    said = [("Alpha", 0.5), ("starts.", 0.8), ("Bravo", 2.5), ("starts.", 2.8)]
+    code, _, err = run(tmp_path, record.vhs, capsys, whisper(said))
+    assert code == 0, err
+    _, stills = probe(video / "demo-1.mp4")
+    # The command's silent run is one still screen of nearly 3 s, which typing would break; "done" ends it.
+    running = [(start, end) for start, end in stills if end is not None and end - start >= 2.5]
+    print(f"stills {stills}")
+    assert len(running) == 1 and running[0][1] > 2.9 + 0.5
+    # The bravo step types after it: the screen keeps changing for its typing before the next still.
+    assert all(start >= running[0][1] + 0.5 for start, _ in stills if start > running[0][1])

@@ -4,6 +4,7 @@
 # Each step is a "# comment" line, its command, and its output, read as a group: the setup's zshaddhistory
 # records whether the last line was a comment (preexec skips comment-only lines), and precmd prints one blank
 # line before the next prompt unless it was, so a blank line comes before each comment, none after it.
+# Keep PS1 ending in "$ ": record.py waits for a line ending in "$" before typing a narrated scene's next step.
 # A step that changes the code (a mutation) prints the line before and after the change, then runs the tests.
 Output demo.mp4
 Set Shell zsh
