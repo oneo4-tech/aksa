@@ -57,7 +57,7 @@ h1 { position: absolute; top: calc(100 * var(--u)); left: var(--pad); right: var
 .head .sep { color: var(--muted); }
 .site { margin-left: auto; font: calc(26 * var(--u)) 'Fira Code', monospace; color: var(--muted); }
 .crumbs { display: flex; align-items: center; gap: calc(14 * var(--u)); padding: calc(18 * var(--u)) calc(36 * var(--u));
-  font: calc(28 * var(--u)) 'Fira Code', monospace; color: var(--muted); overflow-wrap: anywhere; }
+  font: calc(28 * var(--u)) 'Fira Code', monospace; color: var(--muted); white-space: nowrap; }
 .crumbs b { color: var(--fg); font-weight: 400; }
 .tree { flex: 1; min-height: 0; overflow: hidden; font: calc(32 * var(--u)) 'Fira Code', monospace; }
 .row { display: flex; align-items: center; gap: 0.6em; padding: 0.42em calc(36 * var(--u)); border-top: 1px solid var(--line);

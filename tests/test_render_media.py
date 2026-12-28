@@ -941,3 +941,40 @@ def test_a_terminal_recording_with_a_part_shows_its_label_where_a_drawn_scene_pu
     area = render.label_area(size, bottom)
     shown = [y for y in range(area[1], area[3], 2) if near(pixel(size[0] / 2, y), red, 80)]
     assert shown, area  # the recording's top rows play in its area below the label, centred
+
+
+CRUMBS = """() => {
+  const crumbs = document.getElementById('crumbs'), style = getComputedStyle(crumbs), parts = [...crumbs.querySelectorAll('span, b')];
+  const box = r => ({top: r.top, bottom: r.bottom, left: r.left, right: r.right});
+  return {crumbs: box(crumbs.getBoundingClientRect()), card: box(document.getElementById('card').getBoundingClientRect()),
+          texts: parts.map(p => p.textContent), rects: parts.map(p => [...p.getClientRects()].map(r => Math.round(r.top))),
+          size: parseFloat(style.fontSize), inner: crumbs.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+          width: crumbs.scrollWidth, box: crumbs.clientWidth};
+}"""
+
+
+@pytest.mark.parametrize("kind", ["long-form", "short"])
+@pytest.mark.parametrize("scene_kind", ["repo", "kit"])
+@pytest.mark.parametrize(
+    "path",
+    ["92-did-it-build-the-right-thing/ai-kit", "92-did-it-build-the-right-thing/ai-kit/skills/check-test-can-fail"],
+)
+def test_a_card_breadcrumb_stays_on_one_line_inside_the_card_with_its_last_folder_whole(tools, kind, scene_kind, path):
+    # #93 item 15: the kit card's breadcrumb wrapped on 92-did-it-build-the-right-thing.
+    scene = NEW_KINDS[scene_kind][0] | {"path": path}
+    size = render.SIZES[kind]
+    cues = render.staggered(render.scene_cues(scene, 2, heard(scene, 5.0), 5.0, size, CONFIG, None))
+    state = evaluate(cues, cues["seconds"] - render.FADE - 0.05, CRUMBS, kind)
+    u, folders, texts = min(size) / 1080, path.split("/"), state["texts"]
+    assert state["size"] >= 18 * u - 0.01, state  # CRUMB_MIN
+    assert all(len(r) == 1 for r in state["rects"]) and len({r[0] for r in state["rects"]}) == 1, state  # one line
+    assert state["inner"] < 2 * state["size"] and state["width"] <= state["box"], state
+    crumbs, card = state["crumbs"], state["card"]
+    assert card["left"] <= crumbs["left"] and crumbs["right"] <= card["right"], state
+    # The repo name, then the path, its leading folders shown as one … part once the font is at its floor.
+    assert texts[0] == "testlab-demos /" and texts[-1] == folders[-1], texts
+    shown = [t.removesuffix(" /") for t in texts[1:]]
+    if shown[0] == "…":
+        assert state["size"] < 18 * u + 1 and shown[1:] == folders[len(folders) - len(shown) + 1 :], state
+    else:
+        assert shown == folders, texts

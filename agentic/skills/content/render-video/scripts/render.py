@@ -112,7 +112,9 @@ Short), each entering at its cue, then doing one short move: a press, one pulse,
 enters at the lead, lists each file at the first heard word naming its path's leading key word the file before
 lacks, else another of them, else at the file before's word when that names one of its key words ("two scripts"
 lists both scripts/ files), and wipes in https://github.com/<repo>/tree/main/<path> at link_at (default LINK_AT;
-unheard: after the files). `backticked` text in compare items and kit takeaways shows as code.
+unheard: after the files). A repo or kit card's breadcrumb (the repo name, then the path's folders) stays on one
+line: its font shrinks to CRUMB_MIN (scene.js), then leading folders show as one …, the last folder whole.
+`backticked` text in compare items and kit takeaways shows as code.
 
 Picture: references/<kind>.html, one template per scene kind, with references/scene.css and
 references/scene.js, the neon-terminal theme coloured from channel.yaml palette. Every drawn
