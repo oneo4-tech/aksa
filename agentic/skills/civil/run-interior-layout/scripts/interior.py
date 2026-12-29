@@ -21,15 +21,18 @@ furnish: two or three checked layout variants of work/plan.json into work/layout
 rules its closest arrangement breaks.
 ai (alias mood): every AI image of the run (scripts/ai.py): per variant a mood image per furnished room, an
 AI top view per furnished room and per floor redrawn from its to-scale plan (rendered into work/2d/), and an
-AI repaint of each Blender room view (rendered into work/3d/). Without --yes it stops for the owner with one
-question: the count of images not made yet by kind and their cost, about USD 0.07 each, up to three times
-that with the verifier's retries, and requests nothing; only --yes, the owner's yes for this run, requests
-them, with GEMINI_API_KEY from .env. Images already made from the same prompt and source are kept.
+AI repaint of each Blender room view (rendered into work/3d/). Each image is checked by an independent Claude
+vision call against its exact source (a mood image against its room's piece list), requested again naming
+the differences at most twice, and when it still differs replaced by its exact image and flagged. Without
+--yes it stops for the owner with one question: the count of images not made yet by kind and their cost,
+about USD 0.07 each, up to three times that with the verifier's retries, and the checks with their cost,
+and requests nothing; only --yes, the owner's yes for this run, requests them, with GEMINI_API_KEY and
+ANTHROPIC_API_KEY from .env. Images already made and checked from the same prompt and source are kept.
 portfolio: portfolio.pdf from work/plan.json and work/layouts.json (scripts/portfolio.py): a
 cover, then per variant the furnished plan of each floor to a stated scale with its AI top view and its 3D
 cutaway, a sheet per furnished room with its 3D view, followed by its AI top view and AI 3D view, the
 furniture schedule, and the mood images; each AI image made by ai, on a page of its own captioned
-illustrative. The 3D views are rendered in Blender
+illustrative, a flagged one with its differences. The 3D views are rendered in Blender
 (scripts/render3d.py), each piece modelled by its type, about 30 s each, into work/3d/, where an
 unchanged view is reused; without Blender it exits 1 naming `brew install --cask blender`.
 
@@ -194,10 +197,12 @@ def make_portfolio(workspace: Path, args: argparse.Namespace) -> str:
     """Write portfolio.pdf and return a summary of it."""
     drawing, layouts = furnished(workspace)
     jobs, views, rendered = ai_images(workspace, drawing, layouts)
-    images = ai.current(jobs)
-    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, views, images)
+    images, flags = ai.current(jobs), ai.flags(jobs)
+    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, views, images, flags)
     summary = f"wrote portfolio.pdf: {len(layouts['variants'])} variants, {pages} pages"
-    return rendered + "\n" + summary + (f", {len(images)} AI images" if images else "")
+    summary += f", {len(images)} AI images" if images else ""
+    summary += f", {len(flags)} flagged with their differences" if flags else ""
+    return rendered + "\n" + summary
 
 
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:

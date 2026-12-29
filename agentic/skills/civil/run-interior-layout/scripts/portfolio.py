@@ -10,14 +10,16 @@ scale bar. A room sheet shows its room in 3D at the upper right, and a cutaway p
 the Blender renders of scripts/render3d.py, made from the same plan.json and layouts.json as the plans.
 The AI images made by scripts/ai.py, each on a page of its own captioned illustrative, never the
 measured layout: a floor's AI top view follows its plan, a room's AI top view and AI repaint of its 3D
-view follow its room sheet, and the mood images follow the variant's schedule. plan_renders() draws
-the to-scale plans the AI top views are redrawn from.
+view follow its room sheet, and the mood images follow the variant's schedule. An image that failed its
+independent check shows its exact image instead, flagged with the differences below it (AC13).
+plan_renders() draws the to-scale plans the AI top views are redrawn from.
 """
 
 import hashlib
 import itertools
 import json
 import math
+import textwrap
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -420,7 +422,31 @@ AI_PAGES = {  # kind: what the page is called, and its caption
 }
 
 
-def ai_page(variant: dict, number: int, room: str | None, kind: str, image: Path, project: str, page_number: int):
+FLAG_WIDTH, FLAG_LINE = 190, 4.2  # characters per flag line, and its height in paper mm
+
+
+def flag_lines(differences: list[str]) -> list[str]:
+    """The flag under a page whose AI image failed its check: why the exact image shows, and each difference."""
+    head = (
+        "Flagged: the AI image still differed from its exact source after its retries, so the exact image is"
+        " shown. Differences found:"
+    )
+    lines = textwrap.wrap(head, FLAG_WIDTH)
+    for difference in differences:
+        lines += textwrap.wrap(f"- {difference}", FLAG_WIDTH, subsequent_indent="  ")
+    return lines
+
+
+def ai_page(
+    variant: dict,
+    number: int,
+    room: str | None,
+    kind: str,
+    image: Path,
+    project: str,
+    page_number: int,
+    differences: list[str] | None = None,
+):
     name, caption = AI_PAGES[kind]
     where = f"{room}, {floor_name(number)}" if room else floor_name(number)
     fig = page(
@@ -429,7 +455,11 @@ def ai_page(variant: dict, number: int, room: str | None, kind: str, image: Path
         project,
         page_number,
     )
-    picture(fig, (12, 20, 396, 242), image)
+    lines = flag_lines(differences) if differences else []
+    for k, line in enumerate(lines):
+        text(fig, 12, 16 + (len(lines) - 1 - k) * FLAG_LINE, line, size=8, color=INK)
+    below = 20 + len(lines) * FLAG_LINE
+    picture(fig, (12, below, 396, 262 - below), image)
     return fig
 
 
@@ -477,16 +507,27 @@ def plan_renders(plan: dict, layouts: dict, folder: Path) -> dict[tuple[str, int
     return found
 
 
-def write(plan: dict, layouts: dict, path: Path, project: str, views: dict, images: dict | None = None) -> int:
+def write(
+    plan: dict,
+    layouts: dict,
+    path: Path,
+    project: str,
+    views: dict,
+    images: dict | None = None,
+    flags: dict | None = None,
+) -> int:
     """Write the portfolio to path and return its page count. views: the 3D view files of render3d.views, by
     variant name, floor number from 1, and room name, or None for the floor's cutaway; images: the AI image
-    files of ai.current, by kind, variant name, floor number from 1, and room name, or None for a floor."""
-    images = images or {}
+    files of ai.current, by kind, variant name, floor number from 1, and room name, or None for a floor;
+    flags: the differences of each of them that failed its check (ai.flags), keyed the same."""
+    images, flags = images or {}, flags or {}
     figures = [cover(plan, layouts["variants"], project)]
 
     def add_ai(variant: dict, number: int, room: str | None, kind: str) -> None:
-        if image := images.get((kind, variant["name"], number, room)):
-            figures.append(ai_page(variant, number, room, kind, image, project, len(figures) + 1))
+        key = (kind, variant["name"], number, room)
+        if image := images.get(key):
+            page_number = len(figures) + 1
+            figures.append(ai_page(variant, number, room, kind, image, project, page_number, flags.get(key)))
 
     for variant in layouts["variants"]:
         pairs = list(zip(plan["floors"], variant["floors"]))

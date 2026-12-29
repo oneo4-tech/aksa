@@ -1,5 +1,6 @@
 """run-interior-layout's command line, interior.py, the test seam for every step (#66)."""
 
+import base64
 import hashlib
 import io
 import itertools
@@ -10,7 +11,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import anthropic
 import ezdxf
+import httpx2
 import matplotlib.image
 import numpy as np
 import pymupdf
@@ -783,8 +786,18 @@ def test_3d_cuts_walls_low_where_they_hide_a_room_from_the_camera(tmp_path):
     assert top(OUTER[3] * INCH) == render3d.FULL
 
 
+def png(grey: float) -> bytes:
+    buffer = io.BytesIO()
+    matplotlib.image.imsave(buffer, np.full((30, 40, 3), grey), format="png")
+    return buffer.getvalue()
+
+
+FIRST, RETRIED = png(0.6), png(0.3)  # the stand-in's answer to a first request, and to a retry naming differences
+
+
 class Images:
-    """A stand-in for ai.request_image: records each prompt with the image sent, and answers with a small PNG."""
+    """A stand-in for ai.request_image: records each prompt with the image sent, and answers with a small PNG,
+    RETRIED when the prompt names differences to correct, else FIRST."""
 
     def __init__(self):
         self.requests = []
@@ -795,13 +808,37 @@ class Images:
 
     def __call__(self, prompt: str, image: bytes | None = None) -> bytes:
         self.requests.append((prompt, image))
-        buffer = io.BytesIO()
-        matplotlib.image.imsave(buffer, np.full((30, 40, 3), 0.6), format="png")
-        return buffer.getvalue()
+        return RETRIED if "differed from its source" in prompt else FIRST
+
+
+DIFFERENCES = ["the dresser is drawn as a bench", "a window was added on the north wall"]
+
+
+class Checks:
+    """A stand-in for ai.check_image: records each check, and answers by its policy: pass (no differences),
+    retry (differences for a first image only), or fallback (differences always)."""
+
+    def __init__(self):
+        self.calls = []
+        self.policy = "pass"
+
+    def __call__(self, source: bytes | None, candidate: bytes, expected: str) -> list[str]:
+        self.calls.append((source, candidate, expected))
+        if self.policy == "fallback" or (self.policy == "retry" and candidate == FIRST):
+            return DIFFERENCES
+        return []
 
 
 @pytest.fixture
-def images(monkeypatch) -> Images:
+def checks(monkeypatch) -> Checks:
+    fake = Checks()
+    monkeypatch.setattr(ai, "check_image", fake)
+    monkeypatch.setenv(ai.CHECK_KEY, "fake-key-not-real")
+    return fake
+
+
+@pytest.fixture
+def images(monkeypatch, checks) -> Images:
     fake = Images()
     monkeypatch.setattr(ai, "request_image", fake)
     monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
@@ -833,6 +870,8 @@ def test_ai_requests_every_image_only_with_one_yes(step, images, tmp_path, capsy
     err = capsys.readouterr().err
     assert "20 AI images" in err and "6 mood, 6 room top view, 2 floor top view, 6 3D repaint" in err
     assert "USD 0.07 each" in err and "USD 1.40" in err and "USD 4.20" in err and "2 verifier retries" in err
+    assert f"checked by {ai.CHECK_MODEL}" in err and f"USD {ai.CHECK_USD:.2f} per check" in err
+    assert f"20 checks, USD {20 * ai.CHECK_USD:.2f}" in err and f"60 checks, USD {60 * ai.CHECK_USD:.2f}" in err
     assert "--yes" in err and err.count("needs the owner") == 1
     assert images.requests == []
     work = tmp_path / ".projects/civil/flat/work"
@@ -942,8 +981,9 @@ def test_ai_keeps_one_image_per_floors_room_when_floors_share_room_names(images,
     assert len(titles) == len(set(titles)) == 40
 
 
-def test_ai_keeps_the_mood_images_made_before_the_other_kinds(images, tmp_path, capsys):
-    """Mood images paid for before the AI top views and repaints existed keep their files and are not paid again."""
+def test_ai_keeps_the_mood_images_made_before_the_other_kinds(images, checks, tmp_path, capsys):
+    """Mood images paid for before the AI top views and repaints existed keep their files and are not paid again;
+    they are checked once, like every other image."""
     furnished(tmp_path)
     plan_json = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
     for variant in layouts(tmp_path)["variants"]:
@@ -955,11 +995,101 @@ def test_ai_keeps_the_mood_images_made_before_the_other_kinds(images, tmp_path, 
                 stem = f"floor-{number}-{ai.slug(room['name'])}-{digest}.png"
                 kept = tmp_path / ".projects/civil/flat/work/mood" / ai.slug(variant["name"]) / stem
                 kept.parent.mkdir(parents=True, exist_ok=True)
-                kept.write_bytes(images("earlier"))
-    images.requests.clear()
+                kept.write_bytes(png(0.9))
     capsys.readouterr()
     assert run_ai(tmp_path) == 3
-    assert (
-        "14 AI images to make: 6 room top view, 2 floor top view, 6 3D repaint; 6 already made"
-        in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "14 AI images to make: 6 room top view, 2 floor top view, 6 3D repaint; 6 already made" in err
+    assert "6 of them not checked yet" in err and "20 checks" in err
+    assert run_ai(tmp_path, "--yes") == 0
+    assert len(images.requests) == 14 and len(checks.calls) == 20
+    assert sum(candidate == png(0.9) for _, candidate, _ in checks.calls) == 6
+
+
+@pytest.mark.parametrize(
+    "policy, requests, flagged",
+    [("pass", 20, False), ("retry", 40, False), ("fallback", 60, True)],
+)
+def test_ai_verifies_each_image_and_falls_back(policy, requests, flagged, images, checks, tmp_path, capsys):
+    """Every AI image is checked against its exact source: one that passes is kept; one that differs is requested
+    again naming the differences, at most twice; one still differing is replaced by its exact image (a mood
+    image, which has none, by its room's plan render) and its page flagged with the differences."""
+    path = furnished(tmp_path)
+    checks.policy = policy
+    capsys.readouterr()
+    assert run_ai(tmp_path, "--yes") == 0
+    out = capsys.readouterr().out
+    assert len(images.requests) == requests and len(checks.calls) == requests
+    retries = [prompt for prompt, _ in images.requests if "differed from its source" in prompt]
+    assert len(retries) == requests - 20 and all(all(d in p for d in DIFFERENCES) for p in retries)
+    work = tmp_path / ".projects/civil/flat/work"
+    sources = {png.read_bytes() for png in [*(work / "2d").glob("*.png"), *(work / "3d").glob("*.png")]}
+    for source, candidate, expected in checks.calls:
+        assert source is None or source in sources
+        assert "width x depth" in expected
+    assert sum(source is None for source, _, _ in checks.calls) == requests * 6 // 20
+    kept = [image.read_bytes() for folder in ("mood", "ai-top", "ai-3d") for image in (work / folder).glob("*/*.png")]
+    assert len(kept) == 20
+    if flagged:
+        assert all(image in sources for image in kept) and "20 flagged" in out
+    else:
+        assert all(image == (RETRIED if policy == "retry" else FIRST) for image in kept) and "flagged" not in out
+    records = list(work.glob("*/*/*.check.json"))
+    assert len(records) == 20
+    assert all(json.loads(r.read_text())["differences"] == (DIFFERENCES if flagged else []) for r in records)
+
+    assert run_ai(tmp_path, "--yes") == 0
+    assert len(images.requests) == requests and len(checks.calls) == requests
+
+    assert portfolio(tmp_path) == 0
+    shown = [
+        page for page, title in zip(pymupdf.open(path), page_titles(path)) if any(kind in title for kind in AI_PAGES)
+    ]
+    assert len(shown) == 20
+    for page in shown:
+        words = " ".join(page.get_text().split())
+        assert ("Flagged" in words and all(d in words for d in DIFFERENCES)) == flagged
+
+
+def test_ai_fails_clearly_without_the_anthropic_key_before_any_paid_call(images, checks, tmp_path, monkeypatch, capsys):
+    furnished(tmp_path)
+    monkeypatch.delenv(ai.CHECK_KEY)
+    capsys.readouterr()
+    assert run_ai(tmp_path, "--yes") == 1
+    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
+    assert images.requests == [] and checks.calls == []
+
+
+def test_check_image_asks_claude_for_the_differences_and_returns_them(monkeypatch):
+    """The one Claude call, answered by a stand-in transport: both images and the expected pieces go in, the
+    model is CHECK_MODEL, and the differences come back as a list."""
+    sent = []
+
+    def answer(request):
+        sent.append(json.loads(request.content))
+        text = json.dumps({"differences": DIFFERENCES})
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": ai.CHECK_MODEL,
+                "content": [{"type": "text", "text": text}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    client = anthropic.Anthropic(
+        api_key="fake-key-not-real", http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(answer))
     )
+    monkeypatch.setattr(ai, "claude", lambda: client)
+    assert ai.check_image(FIRST, RETRIED, "a dresser 1200 x 450 mm") == DIFFERENCES
+    [body] = sent
+    assert body["model"] == ai.CHECK_MODEL
+    blocks = body["messages"][0]["content"]
+    images_sent = [b["source"]["data"] for b in blocks if b["type"] == "image"]
+    assert images_sent == [base64.b64encode(FIRST).decode(), base64.b64encode(RETRIED).decode()]
+    assert any("a dresser 1200 x 450 mm" in b.get("text", "") for b in blocks)
