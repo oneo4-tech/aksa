@@ -1,0 +1,51 @@
+---
+name: run-interior-layout
+description: Use when the owner asks to furnish a floor plan, make an interior layout, or make an interior layout portfolio from a DWG or DXF drawing or one or more vector PDF floor plans. Reads the plan with its measurements, furnishes two or three checked layout variants, and writes one portfolio PDF with the furnished plans to scale, room sheets, furniture schedules, geometric 3D views, and, only on the owner's yes, AI mood images labelled illustrative.
+---
+
+# Run interior layout
+
+## Inputs and prerequisites
+
+- A project name and its workspace `.projects/civil/<project>/`, with the drawing in `input/`: one DWG or DXF file, or one or more vector PDFs, each PDF page a floor. No project: ask the owner for a name and the drawing, and copy the drawing into `input/`. The workspace is never committed (D-012).
+- Written below: `I` for `uv run agentic/skills/civil/run-interior-layout/scripts/interior.py` and `IK` for `uv run --env-file .env agentic/skills/civil/run-interior-layout/scripts/interior.py` (the paid command). Subcommands and flags are in `scripts/interior.py`'s docstring.
+- A DWG needs LibreDWG's `dwg2dxf` (README, Setup); a missing converter or a DWG version it cannot read stops `read` with the cause and the fix.
+- `GEMINI_API_KEY` in `.env` for `mood --yes` only; never print or copy it. Missing: ask the owner to add it, or skip the mood images.
+- The owner's verdict on the portfolio; ask for it at the end.
+
+## Procedure
+
+1. **Read:** `I read <project>`. It writes `work/plan.json`: units, floors, walls, doors, windows, fixed fixtures, and rooms with their written sizes and outlines, all in millimetres.
+2. **Relay each stop:** exit 3 lists what needs the owner and the flag that answers it. Show it to the owner, then rerun `read` with the answer:
+   - a drawing with several sheets: `--sheet N`;
+   - rooms whose outline could not be closed: `--room NAME=x0,y0,x1,y1`, from the owner's marking;
+   - a PDF whose dimension labels cannot be read, or whose second labelled dimension disagrees by more than 3%: `--calibrate a,b=MM`, a span and its length from the owner.
+   Never guess an outline or a scale for the owner.
+3. **Furnish:** `I furnish <project> [--variants 2|3]`. It writes `work/layouts.json`: two or three variants, each passing the layout check (furniture inside its room, clear of walls, other furniture, door swings, and window sill zones, 600 mm beside beds, 900 mm walkways, the kitchen work triangle, fixed fixtures as drawn). Exit 3 names each item and the rule it breaks: show it to the owner.
+4. **Mood images, optional:** `I mood <project>` prints the image count and cost (about USD 0.07 each) and requests nothing. Ask the owner whether to generate them; only on the owner's yes for this run: `IK mood <project> --yes`.
+5. **Portfolio:** `I portfolio <project>`. It writes `portfolio.pdf`: a cover, then per variant the furnished plan to scale with dimensions and room names and sizes, one sheet per room with furniture sizes, a furniture schedule, geometric 3D views per room and a cutaway, and any mood images captioned illustrative.
+6. **Look before showing:** open the rendered pages and check that furniture sits inside its rooms, labels are legible, and the plan matches the drawing. A fault: fix the input or rerun the step that made it; never show a page you have not looked at.
+7. **Verdict:** show `portfolio.pdf` to the owner and record the verdict, with the variant chosen and any changes asked, in the project's `work/verdict.md`.
+8. **Handle the exit code** of each command:
+   - 0: written; report it and go on.
+   - 1: an error (missing LibreDWG, an unreadable DWG, a raster or scanned PDF, a file error, or a step not built yet): show the message with its fix and report blocked.
+   - 2: bad input (a usage error): fix the command from its message and rerun.
+   - 3: needs the owner: relay it as in step 2 and rerun with the answer.
+
+## Output
+
+`.projects/civil/<project>/portfolio.pdf` with its variant count and page count, the cost of any mood images, and the owner's verdict. Report a blocked step with its message, its fix, and the command to rerun.
+
+## Constraints
+
+- Supported inputs are DWG, DXF, and vector PDF only; a raster or scanned PDF is rejected, never traced.
+- Measurements come from the drawing; never invent a room size, outline, or scale.
+- No building-code compliance check or claim; no cost estimate or product link for furniture; the layout is never written back to DWG or DXF.
+- AI mood images only after the owner's yes for this run, with the count and cost shown first; they are illustrative, never the measured truth.
+
+## Done when
+
+- `I portfolio <project>` exited 0 and `.projects/civil/<project>/portfolio.pdf` exists.
+- Every rendered page was looked at before the portfolio was shown.
+- Mood images, if any, were requested only after the owner's yes for this run, and their cost was reported.
+- The owner's verdict is recorded in `work/verdict.md`, or the run is reported blocked with its rerun command.

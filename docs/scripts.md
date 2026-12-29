@@ -325,6 +325,16 @@ uv run agentic/skills/content/make-track-video/scripts/visual.py handover musicl
 
 Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief, no such version or background, an empty title, no rendered video or master WAV for `handover`), 3 refused (a blocked name, a new image without `--approve`, a title too long or naming a banned phrase, a blocked name or banned phrase in the hand-over), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media tests (`tests/test_visual_media.py`, marker `media`) run the real ffmpeg on a 1376x768 image and check 1920x1080, and render a 3-second fixture track in Chrome and check a 1920x1080 MP4 of its length with audio whose loud frame differs from a silent one.
 
+### interior.py (`run-interior-layout`)
+
+The skill's only command line, one subcommand per step on the workspace `.projects/civil/<project>/` (`input/`, `work/`, `portfolio.pdf`): `read` (the drawing into `work/plan.json`; `--sheet N`, `--room NAME=x0,y0,x1,y1`, `--calibrate a,b=MM`), `furnish` (checked variants into `work/layouts.json`; `--variants 2|3`), `mood` (AI mood images, requested only with `--yes`), and `portfolio` (the PDF). No step is built yet: each exits 1 saying so (#66).
+
+```bash
+uv run agentic/skills/civil/run-interior-layout/scripts/interior.py read flat
+```
+
+Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs the owner (what, and the flag that answers it).
+
 ---
 
 ## check_pr_review.py

@@ -98,6 +98,14 @@ Software-testing workflows for a freelance engagement's deliverables.
 | `write-bug-report` | One report per defect from evidence |
 | `summarise-test-execution` | Summary of execution evidence |
 
+### `civil`
+
+Civil-engineering and interior design workflows that turn building drawings into design deliverables.
+
+| Skill | Purpose |
+|-------|---------|
+| `run-interior-layout` | Furnished interior layout portfolio from a DWG, DXF, or vector PDF plan |
+
 ## Using Skills
 
 Agents offer skills by name and follow the loaded procedure. Ask, for example: *"Use `define-requirement` to write a requirement for X"*.
@@ -115,7 +123,7 @@ Nothing else sits at the top level.
 
 ## Creating a New Skill
 
-1. Choose one category: `core`, `productivity`, `factory`, `auxiliary`, `content`, or `testing`.
+1. Choose one category: `core`, `productivity`, `factory`, `auxiliary`, `content`, `testing`, or `civil`.
 2. Copy `agentic/templates/skill-template.md` to `agentic/skills/<category>/<skill-name>/SKILL.md` and fill it in.
 3. Run `review-component` and resolve every mismatch.
 4. Sync: `uv run agentic/scripts/sync_vendors.py claude codex`.

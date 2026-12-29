@@ -49,6 +49,12 @@ brew install vhs
   && curl -L -o FiraCode.ttf 'https://github.com/google/fonts/raw/main/ofl/firacode/FiraCode%5Bwght%5D.ttf')   # into the home folder
 ```
 
+Interior layouts (`run-interior-layout`) read DWG drawings through LibreDWG's `dwg2dxf`; DXF and vector PDF plans need nothing more:
+
+```sh
+brew install libredwg
+```
+
 The Knowledge Base (`.kb`) is its own git repository with `inbox/`, `raw/`, `wiki/`, and `outputs/`; see `agentic/rules/knowledge.md`.
 
 ## Checks
