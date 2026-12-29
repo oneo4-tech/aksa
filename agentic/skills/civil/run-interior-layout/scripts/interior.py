@@ -18,13 +18,14 @@ scale from a 1:N note or the longest labelled dimension, cross-checked against t
 furnish: two or three checked layout variants of work/plan.json into work/layouts.json
 (scripts/layout.py); a furnishable room no arrangement fits stops for the owner, named with the
 rules its closest arrangement breaks.
-mood: prints the AI image count and cost; only --yes, the owner's yes for this run,
-requests them.
+mood: AI photoreal mood images, one per furnished room per variant, into work/mood/
+(scripts/mood.py). Without --yes it stops for the owner with the count of images not made yet and
+their cost (about USD 0.07 each) and requests nothing; only --yes, the owner's yes for this run,
+requests them, with GEMINI_API_KEY from .env. Images already made from the same prompt are kept.
 portfolio: portfolio.pdf from work/plan.json and work/layouts.json (scripts/portfolio.py): a
 cover, then per variant the furnished plan of each floor to a stated scale with its geometric 3D
-cutaway, a sheet per furnished room with its 3D view, and the furniture schedule.
-
-mood is not built yet: it exits 1 saying so (#66).
+cutaway, a sheet per furnished room with its 3D view, the furniture schedule, and a page per
+current mood image in work/mood/, captioned illustrative.
 
 Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs
 the owner (what, and the flag that answers it).
@@ -37,6 +38,7 @@ import sys
 from pathlib import Path
 
 import layout
+import mood
 import plan
 import portfolio
 
@@ -149,17 +151,28 @@ def furnish(workspace: Path, args: argparse.Namespace) -> str:
     return "\n".join(lines)
 
 
-def make_portfolio(workspace: Path, args: argparse.Namespace) -> str:
-    """Write portfolio.pdf and return a summary of it."""
+def furnished(workspace: Path) -> tuple[dict, dict]:
+    """work/plan.json and work/layouts.json. Raises plan.PlanError naming the step to run when one is missing."""
     work = workspace / "work"
     for name, step in (("plan.json", "read"), ("layouts.json", "furnish")):
         if not (work / name).exists():
             raise plan.PlanError(f"work/{name} is missing: run {step} first")
-    layouts = json.loads((work / "layouts.json").read_text())
-    pages = portfolio.write(
-        json.loads((work / "plan.json").read_text()), layouts, workspace / "portfolio.pdf", args.project
-    )
-    return f"wrote portfolio.pdf: {len(layouts['variants'])} variants, {pages} pages"
+    return json.loads((work / "plan.json").read_text()), json.loads((work / "layouts.json").read_text())
+
+
+def make_mood(workspace: Path, args: argparse.Namespace) -> str:
+    """Make the missing mood images on the owner's yes, and return what was made and its cost."""
+    drawing, layouts = furnished(workspace)
+    return mood.generate(drawing, layouts, workspace / "work" / "mood", args.yes)
+
+
+def make_portfolio(workspace: Path, args: argparse.Namespace) -> str:
+    """Write portfolio.pdf and return a summary of it."""
+    drawing, layouts = furnished(workspace)
+    moods = mood.current(drawing, layouts, workspace / "work" / "mood")
+    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, moods)
+    summary = f"wrote portfolio.pdf: {len(layouts['variants'])} variants, {pages} pages"
+    return summary + (f", {len(moods)} mood images" if moods else "")
 
 
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
@@ -180,9 +193,11 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
         if args.step == "furnish":
             print(furnish(workspace, args))
             return 0
-        if args.step == "portfolio":
-            print(make_portfolio(workspace, args))
+        if args.step == "mood":
+            print(make_mood(workspace, args))
             return 0
+        print(make_portfolio(workspace, args))
+        return 0
     except plan.PlanError as error:
         print(f"{args.step}: {error}", file=sys.stderr)
         return 1
@@ -192,8 +207,6 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     except plan.NeedsOwner as error:
         print(f"{args.step}: needs the owner: {error}", file=sys.stderr)
         return 3
-    print(f"{args.step}: not built yet (#66)", file=sys.stderr)
-    return 1
 
 
 if __name__ == "__main__":

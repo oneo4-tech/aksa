@@ -9,6 +9,8 @@ exactly 1/N mm of paper at a standard scale 1:N, the largest that fits, stated o
 scale bar. A room sheet shows its room in 3D at the upper right, and a cutaway page the whole floor:
 geometric views built from the same plan.json walls, windows, and fixtures and layouts.json pieces
 as the plans, each piece raised to its catalogue height and the walls cut low so the furniture shows.
+Mood images made by scripts/mood.py follow each variant's schedule, one page each, captioned
+illustrative: an AI impression of the room's style, never the measured layout.
 """
 
 import itertools
@@ -19,6 +21,7 @@ from pathlib import Path
 
 import layout
 import matplotlib
+import matplotlib.image
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.collections import LineCollection
 from matplotlib.colors import to_hex, to_rgb
@@ -481,8 +484,22 @@ def schedule_pages(variant: dict, project: str, first: int) -> list[Figure]:
     return pages
 
 
-def write(plan: dict, layouts: dict, path: Path, project: str) -> int:
-    """Write the portfolio to path and return its page count."""
+def mood_page(variant: dict, number: int, room: str, image: Path, project: str, page_number: int) -> Figure:
+    fig = page(
+        f"{variant['name']}: {variant['style']['name']}, mood image, {room}, {floor_name(number)}",
+        "Illustrative: an AI impression of the style, not to scale and not the layout; the furnished plan"
+        " and room sheet are the measured truth.",
+        project,
+        page_number,
+    )
+    ax = fig.add_axes((12 / PAPER[0], 20 / PAPER[1], 396 / PAPER[0], 242 / PAPER[1]))
+    ax.imshow(matplotlib.image.imread(image))
+    ax.set_axis_off()
+    return fig
+
+
+def write(plan: dict, layouts: dict, path: Path, project: str, moods: dict | None = None) -> int:
+    """Write the portfolio to path and return its page count. moods: mood image files by variant name, floor number from 1, and room name."""
     figures = [cover(plan, layouts["variants"], project)]
     for variant in layouts["variants"]:
         pairs = list(zip(plan["floors"], variant["floors"]))
@@ -493,6 +510,10 @@ def write(plan: dict, layouts: dict, path: Path, project: str) -> int:
             for room in furnished["rooms"]:
                 figures.append(room_sheet(floor, number, variant, room, project, len(figures) + 1))
         figures += schedule_pages(variant, project, len(figures) + 1)
+        for number, (_, furnished) in enumerate(pairs, 1):
+            for room in furnished["rooms"]:
+                if image := (moods or {}).get((variant["name"], number, room["name"])):
+                    figures.append(mood_page(variant, number, room["name"], image, project, len(figures) + 1))
     with matplotlib.rc_context({"pdf.fonttype": 42}), PdfPages(path) as pdf:
         for figure in figures:
             pdf.savefig(figure)

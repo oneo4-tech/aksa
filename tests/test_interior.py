@@ -1,5 +1,6 @@
 """run-interior-layout's command line, interior.py, the test seam for every step (#66)."""
 
+import io
 import itertools
 import json
 import math
@@ -9,6 +10,8 @@ from collections import defaultdict
 from pathlib import Path
 
 import ezdxf
+import matplotlib.image
+import numpy as np
 import pymupdf
 import pytest
 from interior_plans import DIMENSIONS, DOORS, INCH, ROOMS, pdf_x, two_bedroom_dwg, two_bedroom_dxf, two_bedroom_pdf
@@ -17,12 +20,7 @@ from interior_plans import DIMENSIONS, DOORS, INCH, ROOMS, pdf_x, two_bedroom_dw
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civil/run-interior-layout/scripts"))
 import interior
 import layout
-
-
-@pytest.mark.parametrize("step", ["mood"])
-def test_a_step_not_built_yet_fails_clearly(step, capsys):
-    assert interior.main([step, "flat"]) == 1
-    assert f"{step}: not built yet" in capsys.readouterr().err
+import mood
 
 
 @pytest.mark.parametrize("argv", [["read"], ["furnish", "flat", "--variants", "5"]])
@@ -505,3 +503,107 @@ def test_portfolio_has_3d_per_room_and_cutaway(tmp_path):
                 ]
                 [heading] = [w for w in sheet.get_text("words") if w[4] == "3D"]
                 assert fills(sheet, colour, right_of=heading[0]) == len(room["items"]), (variant["name"], room["name"])
+
+
+class Images:
+    """A stand-in for mood.request_image: records each prompt and answers with a small PNG."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def __call__(self, prompt: str) -> bytes:
+        self.prompts.append(prompt)
+        buffer = io.BytesIO()
+        matplotlib.image.imsave(buffer, np.full((30, 40, 3), 0.6), format="png")
+        return buffer.getvalue()
+
+
+@pytest.fixture
+def images(monkeypatch) -> Images:
+    fake = Images()
+    monkeypatch.setattr(mood, "request_image", fake)
+    monkeypatch.setenv(mood.KEY_VARIABLE, "fake-key-not-real")
+    return fake
+
+
+def run_mood(root: Path, *flags: str) -> int:
+    return interior.main(["mood", "flat", *flags], root=root)
+
+
+def test_mood_requests_images_only_with_yes(images, tmp_path, capsys):
+    furnished(tmp_path)
+    capsys.readouterr()
+    assert run_mood(tmp_path) == 3
+    err = capsys.readouterr().err
+    assert "6 mood images" in err and "USD 0.07 each" in err and "USD 0.42" in err and "--yes" in err
+    assert images.prompts == []
+    assert not (tmp_path / ".projects/civil/flat/work/mood").exists()
+    assert run_mood(tmp_path, "--yes") == 0
+    assert "USD 0.42" in capsys.readouterr().out
+    assert len(images.prompts) == 6
+    for variant in layouts(tmp_path)["variants"]:
+        for room in (room for floor in variant["floors"] for room in floor["rooms"]):
+            [prompt] = [p for p in images.prompts if f" {room['name']}," in p and variant["style"]["name"] in p]
+            assert "illustrative" in prompt and variant["style"]["look"] in prompt
+            for item in room["items"]:
+                assert f"{item['name']} {item['size'][0]} x {item['size'][1]}" in prompt
+    assert len(list((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png"))) == 6
+
+
+def test_mood_requests_only_the_images_not_made_yet(images, tmp_path, capsys):
+    furnished(tmp_path)
+    assert run_mood(tmp_path, "--yes") == 0
+    next((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png")).unlink()
+    capsys.readouterr()
+    assert run_mood(tmp_path) == 3
+    assert "1 mood image" in (err := capsys.readouterr().err) and "USD 0.07" in err and "5 already made" in err
+    assert run_mood(tmp_path, "--yes") == 0
+    assert len(images.prompts) == 7
+    assert run_mood(tmp_path) == 0
+    assert "all 6 mood images already made" in capsys.readouterr().out
+
+
+def test_mood_fails_clearly_without_the_gemini_key(images, tmp_path, monkeypatch, capsys):
+    furnished(tmp_path)
+    monkeypatch.delenv(mood.KEY_VARIABLE)
+    assert run_mood(tmp_path, "--yes") == 1
+    assert "GEMINI_API_KEY" in capsys.readouterr().err
+    assert images.prompts == []
+
+
+def test_mood_refuses_without_layouts(images, tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
+    assert read(tmp_path) == 0
+    assert run_mood(tmp_path, "--yes") == 1
+    assert "work/layouts.json is missing: run furnish first" in capsys.readouterr().err
+    assert images.prompts == []
+
+
+def test_portfolio_shows_each_mood_image_captioned_illustrative(images, tmp_path):
+    path = furnished(tmp_path)
+    assert run_mood(tmp_path, "--yes") == 0
+    assert portfolio(tmp_path) == 0
+    doc = pymupdf.open(path)
+    moods = [page for page in doc if "mood image" in page.get_text()]
+    assert len(doc) == 1 + 2 * (1 + 1 + 3 + 1) + 6
+    for variant in layouts(tmp_path)["variants"]:
+        for room in (room for floor in variant["floors"] for room in floor["rooms"]):
+            [page] = [p for p in moods if sheets([p.get_text()], variant["name"], f"mood image, {room['name']}")]
+            assert "illustrative" in page.get_text().lower() and len(page.get_image_info()) == 1
+
+
+def test_mood_keeps_one_image_per_floors_room_when_floors_share_room_names(images, tmp_path, capsys):
+    two_bedroom_pdf(project(tmp_path) / "input/plan.pdf", pages=2)
+    assert read(tmp_path) == 0
+    assert furnish(tmp_path, "--variants", "2") == 0
+    capsys.readouterr()
+    assert run_mood(tmp_path, "--yes") == 0
+    assert "wrote 12 mood images" in capsys.readouterr().out
+    assert len(images.prompts) == 12
+    assert len(list((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png"))) == 12
+    assert run_mood(tmp_path) == 0 and len(images.prompts) == 12
+    assert portfolio(tmp_path) == 0
+    assert "12 mood images" in capsys.readouterr().out
+    doc = pymupdf.open(tmp_path / ".projects/civil/flat/portfolio.pdf")
+    titles = [page.get_text().splitlines()[0] for page in doc if "mood image" in page.get_text()]
+    assert len(titles) == len(set(titles)) == 12
