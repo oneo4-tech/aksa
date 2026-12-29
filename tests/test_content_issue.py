@@ -8,7 +8,7 @@ import content_issue as ci
 import pytest
 from github_issues import GitHubError
 from test_factory_issue import FakeGitHub as FactoryFakeGitHub
-from test_youtube_channel import workspace
+from test_youtube_channel import music_workspace, workspace
 
 LABEL = "channel:example-lab"
 
@@ -528,6 +528,16 @@ def test_config_refuses_a_type_gate_on_a_stage_the_type_skips(tmp_path):
         ci.load_config(config, ci.FACTORY_CONFIG)
 
 
+def test_config_refuses_a_type_with_an_empty_gates_map(tmp_path):
+    text = ci.CONFIG.read_text()
+    start = text.index("    gates:\n      1: idea")
+    text = text[:start] + "    gates: {}\n" + text[text.index("\n\n", start) + 1 :]
+    config = tmp_path / "content.yaml"
+    config.write_text(text)
+    with pytest.raises(ci.Error, match="types.track needs at least one gate"):
+        ci.load_config(config, ci.FACTORY_CONFIG)
+
+
 # hours
 
 
@@ -567,6 +577,26 @@ def test_hours_rejects_an_unknown_stage_bad_hours_or_a_bad_date(gh, tmp_path, ar
     assert run(gh, tmp_path, "hours", "5", *argv) == code
     assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n"
     assert gh.issues[5]["comments"] == []
+
+
+@pytest.mark.parametrize("stage", ["research", "script", "demo"])
+def test_hours_refuses_a_stage_outside_the_issues_own_type_path(gh, tmp_path, capsys, stage):
+    video(gh, 5, kind="track")
+    assert run(gh, tmp_path, "hours", "5", "--stage", stage, "--hours", "1", "--date", "2026-10-26") == 3
+    assert f"a track has no {stage} stage" in capsys.readouterr().err
+    assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n"
+    assert gh.issues[5]["comments"] == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "stage"),
+    [("track", s) for s in ("idea", "recording", "editing", "packaging", "review", "ready")]
+    + [("long-form", "demo"), ("short", "research")],
+)
+def test_hours_accepts_every_stage_of_the_issues_own_type_path(gh, tmp_path, kind, stage):
+    video(gh, 5, kind=kind)
+    assert run(gh, tmp_path, "hours", "5", "--stage", stage, "--hours", "1", "--date", "2026-10-26") == 0
+    assert gh.issues[5]["comments"] == [f"YouTube: hours `{stage}` +1 on 2026-10-26."]
 
 
 def test_hours_retries_a_failed_hours_table_edit_once(gh, tmp_path):
@@ -669,6 +699,27 @@ def test_summary_verdict_names_both_a_short_cadence_and_hours_over_the_budget(gh
         "fail",
         ["long-form 0 of the cadence's 1", "Shorts 1 of the cadence's 2", "hours 6 over the budget of 5"],
     )
+
+
+def test_summary_of_a_music_channel_reports_each_tracks_hours_and_the_total_without_a_verdict(gh, tmp_path, capsys):
+    music_workspace(tmp_path)
+    label = "channel:example-music"
+    video(
+        gh, 1, kind="track", label=label, comments=[hours("idea", 1, "2026-10-26"), hours("recording", 2, "2026-10-28")]
+    )
+    video(gh, 2, kind="track", label=label, comments=[hours("editing", 0.5, "2026-10-30")])
+    video(gh, 3, kind="track", label=label, comments=[hours("idea", 1, "2026-11-02")])  # next week
+    assert summary(gh, tmp_path, capsys) == {
+        "channel": "example",
+        "week": "2026-W44",
+        "from": "2026-10-26",
+        "to": "2026-11-01",
+        "videos": [
+            {"number": 1, "title": "Video 1", "type": "track", "state": "OPEN", "hours": 3},
+            {"number": 2, "title": "Video 2", "type": "track", "state": "OPEN", "hours": 0.5},
+        ],
+        "hours": 3.5,
+    }
 
 
 @pytest.mark.parametrize("week", ["2026-44", "2026-W54", "W44"])

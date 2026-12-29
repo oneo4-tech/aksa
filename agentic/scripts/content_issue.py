@@ -27,7 +27,8 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
   hours N --stage STAGE --hours H [--date YYYY-MM-DD]
                       log the owner's hours on a stage (a dated "YouTube: hours" comment)
                       and rebuild the body's Hours table, one running total per stage;
-                      a failed table edit is retried once
+                      refused for a stage outside the video's own type path (a track has
+                      no research, script, or demo); a failed table edit is retried once
   tracker N --issue M | --declined
                       record the video's feedback tracker, factory issue M collecting the
                       owner's review feedback, or the owner's no, in the body's Feedback
@@ -37,7 +38,9 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
                       hours logged that week, the long-form and Shorts counts, the total, and
                       the pilot verdict, pass when the week has at least channel.yaml cadence
                       long_form_per_week and shorts_per_week within owner_hours_per_week,
-                      else fail with reasons (short cadence, hours over budget)
+                      else fail with reasons (short cadence, hours over budget); a music
+                      channel has no cadence, so its summary is each track's hours and the
+                      total, with no verdict
 
 A content issue is one video (D-047): labels kind:youtube, channel:<name>,
 content-type:*, and one youtube-stage:*, a body with a Brief section, and
@@ -50,9 +53,10 @@ A track skips research, script, and demo; its gates are 1 the brief (idea),
 section is written only by this script, like the Feedback tracker section.
 
 Exit codes: 0 done, 1 GitHub, config, or file error, 2 bad input or an invalid
-channel, 3 refused (a move the stages or gates do not allow, a repair of a video
-with one stage label, gate 2 with a claim not found, a Short's link to anything
-but a long-form video of its channel, or a tracker that is not a factory issue).
+channel, 3 refused (a move the stages or gates do not allow, hours on a stage
+outside the video's type path, a repair of a video with one stage label, gate 2
+with a claim not found, a Short's link to anything but a long-form video of its
+channel, or a tracker that is not a factory issue).
 """
 
 import argparse
@@ -154,6 +158,8 @@ def load_config(path: Path, factory: Path) -> Config:
         skips, own = (spec or {}).get("skips"), (spec or {}).get("gates")
         if kind not in TYPES or not isinstance(skips, list) or not isinstance(own, dict):
             raise Error(f"{path.name}: types.{kind} needs a known type with 'skips' and 'gates'")
+        if not own:
+            raise Error(f"{path.name}: types.{kind} needs at least one gate")
         kept = [stage for stage in stages if stage not in skips]
         if any(stage not in stages for stage in skips) or any(stage not in kept[:-1] for stage in own.values()):
             raise Error(f"{path.name}: types.{kind} must skip known stages and gate kept stages that are not the last")
@@ -445,7 +451,10 @@ def cmd_hours(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) 
     if args.stage not in config.stages:
         raise BadInput(f"unknown stage {args.stage!r}; the stages are {', '.join(config.stages)}")
     issue = gh.issue(args.number)
-    require_video(issue)
+    _, kind, _ = require_video(issue)
+    path = config.path(kind)
+    if args.stage not in path.stages:
+        raise Refused(f"a {kind} has no {args.stage} stage; its stages are {', '.join(path.stages)}")
     entry = f"YouTube: hours `{args.stage}` +{number(hours)} on {day}."
     gh.comment(args.number, entry)
     # Same "## " split as the style guide; the Brief is quoted, so its own headings never split it.
@@ -486,10 +495,11 @@ def iso_week(text: str) -> tuple[datetime.date, datetime.date]:
     return monday, monday + datetime.timedelta(days=6)
 
 
-def week_summary(issues: list[dict], cadence: dict, start: datetime.date, end: datetime.date) -> dict:
-    """Each video's owner hours logged from start to end, the long-form and Shorts counts, and the
-    pilot verdict: pass when the week has at least the channel's cadence of long-form and Shorts
-    within its weekly owner-hours budget, else fail with the reasons (lower cadence or raise budget)."""
+def week_summary(issues: list[dict], cadence: dict | None, start: datetime.date, end: datetime.date) -> dict:
+    """Each video's owner hours logged from start to end and the total; with a cadence (a video channel),
+    also the long-form and Shorts counts and the pilot verdict: pass when the week has at least the
+    cadence of long-form and Shorts within its weekly owner-hours budget, else fail with the reasons
+    (lower cadence or raise budget). A music channel has no cadence, so no verdict."""
     videos = []
     for issue in sorted(issues, key=lambda i: i["number"]):
         _, kind, _ = require_video(issue)
@@ -498,6 +508,8 @@ def week_summary(issues: list[dict], cadence: dict, start: datetime.date, end: d
             num, title, state = issue["number"], issue["title"], issue["state"]
             videos.append({"number": num, "title": title, "type": kind, "state": state, "hours": round(spent, 2)})
     total = round(sum(v["hours"] for v in videos), 2)
+    if cadence is None:
+        return {"videos": videos, "hours": total}
     budget = cadence["owner_hours_per_week"]
     long_form = sum(v["type"] == "long-form" for v in videos)
     shorts = sum(v["type"] == "short" for v in videos)
@@ -525,7 +537,7 @@ def cmd_summary(gh: GitHub, config: Config, args: argparse.Namespace, root: Path
     channel = youtube_channel.load(args.channel, root).config
     issues = gh.all_issues([KIND, channel["labels"]["channel"]])
     report = {"channel": args.channel, "week": args.week, "from": str(start), "to": str(end)}
-    print(json.dumps(report | week_summary(issues, channel["cadence"], start, end), indent=2))
+    print(json.dumps(report | week_summary(issues, channel.get("cadence"), start, end), indent=2))
     return 0
 
 

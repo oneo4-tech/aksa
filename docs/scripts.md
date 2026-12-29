@@ -136,7 +136,7 @@ One GitHub issue per video, kept apart from factory runs by `kind:youtube` (D-04
 - Stages: idea, research, script, demo, recording, editing, packaging, review, ready; one forward at a time. A `track` (music) skips research, script, and demo, per `types.track` in `config/content.yaml`
 - Gates: leaving `idea` (gate 1), `demo` (gate 2), and `review` (gate 3) needs the owner's yes, recorded as a `YouTube: gate N approved.` comment; a `track`'s gate 2 closes `recording` (the rendered track)
 - For a type that keeps the research stage, gate 2 is refused while `videos/<n>/citations.json` (in the workspace of the channel named by the issue's `YouTube: filed for channel` comment) is missing or invalid, or has any claim never checked, changed since checked, or not found; the refusal names each claim
-- Hours: each entry is a dated `YouTube: hours `<stage>` +<h> on <date>.` comment; the body's `## Hours` table is the per-stage running total, rebuilt by the script from those comments
+- Hours: each entry is a dated `YouTube: hours `<stage>` +<h> on <date>.` comment; the body's `## Hours` table is the per-stage running total, rebuilt by the script from those comments; hours on a stage outside the issue's own type path (a `track`'s research, script, or demo) are refused
 
 ```bash
 # File a video at idea; creates videos/<issue-number>/ in the channel workspace
@@ -153,7 +153,8 @@ uv run agentic/scripts/content_issue.py stage 14 research
 uv run agentic/scripts/content_issue.py hours 14 --stage idea --hours 1.5   # --date YYYY-MM-DD to log a past day
 # Weekly pilot summary (JSON): per-video hours that ISO week, long-form and Shorts counts,
 # total vs channel.yaml cadence.owner_hours_per_week; verdict pass only with at least the
-# cadence's long-form and Shorts within the budget, else fail with reasons
+# cadence's long-form and Shorts within the budget, else fail with reasons; a music
+# channel (no cadence) gets each track's hours and the total, no verdict
 uv run agentic/scripts/content_issue.py summary --channel testlab --week 2026-W44
 ```
 
