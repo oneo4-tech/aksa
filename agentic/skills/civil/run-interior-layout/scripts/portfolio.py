@@ -8,11 +8,15 @@ furniture in the source drawing never shows. Each plan sits in axes sized so one
 exactly 1/N mm of paper at a standard scale 1:N, the largest that fits, stated on the page with a
 scale bar. A room sheet shows its room in 3D at the upper right, and a cutaway page the whole floor:
 the Blender renders of scripts/render3d.py, made from the same plan.json and layouts.json as the plans.
-Mood images made by scripts/mood.py follow each variant's schedule, one page each, captioned
-illustrative: an AI impression of the room's style, never the measured layout.
+The AI images made by scripts/ai.py, each on a page of its own captioned illustrative, never the
+measured layout: a floor's AI top view follows its plan, a room's AI top view and AI repaint of its 3D
+view follow its room sheet, and the mood images follow the variant's schedule. plan_renders() draws
+the to-scale plans the AI top views are redrawn from.
 """
 
+import hashlib
 import itertools
+import json
 import math
 from collections import Counter
 from datetime import date
@@ -396,40 +400,111 @@ def schedule_pages(variant: dict, project: str, first: int) -> list[Figure]:
     return pages
 
 
-def mood_page(variant: dict, number: int, room: str, image: Path, project: str, page_number: int) -> Figure:
+AI_PAGES = {  # kind: what the page is called, and its caption
+    "floor": (
+        "AI top view",
+        "an AI rendering of the furnished plan before it, not to scale; that plan is the measured truth.",
+    ),
+    "room": (
+        "AI top view",
+        "an AI rendering of the room sheet's plan, not to scale; the room sheet is the measured truth.",
+    ),
+    "repaint": (
+        "AI 3D view",
+        "an AI repaint of the room sheet's Blender 3D view; the room sheet is the measured truth.",
+    ),
+    "mood": (
+        "mood image",
+        "an AI impression of the style, not to scale and not the layout; the plans are the measured truth.",
+    ),
+}
+
+
+def ai_page(variant: dict, number: int, room: str | None, kind: str, image: Path, project: str, page_number: int):
+    name, caption = AI_PAGES[kind]
+    where = f"{room}, {floor_name(number)}" if room else floor_name(number)
     fig = page(
-        f"{variant['name']}: {variant['style']['name']}, mood image, {room}, {floor_name(number)}",
-        "Illustrative: an AI impression of the style, not to scale and not the layout; the furnished plan"
-        " and room sheet are the measured truth.",
+        f"{variant['name']}: {variant['style']['name']}, {name}, {where}",
+        f"Illustrative: {caption}",
         project,
         page_number,
     )
-    ax = fig.add_axes((12 / PAPER[0], 20 / PAPER[1], 396 / PAPER[0], 242 / PAPER[1]))
-    ax.imshow(matplotlib.image.imread(image))
-    ax.set_axis_off()
+    picture(fig, (12, 20, 396, 242), image)
     return fig
 
 
-def write(plan: dict, layouts: dict, path: Path, project: str, views: dict, moods: dict | None = None) -> int:
+TOP_VIEW_INCHES, TOP_VIEW_DPI, TOP_VIEW_MARGIN = 10, 150, 450  # the plan render's longer side, and mm round it
+
+
+def plan_render(floor: dict, view, furnished: set[str], items: list[dict], colours: dict, folder: Path) -> Path:
+    """The to-scale plan of view, furnished with items and labelled with their names only, as a PNG in folder
+    named by a hash of what it shows, drawn only when missing."""
+    shown = json.dumps([floor, sorted(furnished), items, colours, list(view)], sort_keys=True)
+    png = folder / f"{hashlib.sha256(shown.encode()).hexdigest()[:16]}.png"
+    if png.exists():
+        return png
+    width, depth = size(view)
+    long = max(width, depth)
+    fig = Figure(figsize=(TOP_VIEW_INCHES * width / long, TOP_VIEW_INCHES * depth / long))
+    ax = fig.add_axes((0, 0, 1, 1))
+    draw_floor(ax, floor, furnished, colours)
+    draw_items(ax, items, colours, "{name}", 7)
+    ax.set_xlim(view[0], view[2])
+    ax.set_ylim(view[1], view[3])
+    ax.set_axis_off()
+    folder.mkdir(parents=True, exist_ok=True)
+    fig.savefig(png, dpi=TOP_VIEW_DPI, facecolor="white", metadata={"Software": None})
+    return png
+
+
+def plan_renders(plan: dict, layouts: dict, folder: Path) -> dict[tuple[str, int, str | None], Path]:
+    """The plan render of each furnished floor and room of each variant, by variant name, floor number from 1,
+    and room name, or None for the floor: the exact source each AI top view is redrawn from."""
+    found = {}
+    for variant in layouts["variants"]:
+        colours = variant["style"]["colours"]
+        for number, (floor, furnished) in enumerate(zip(plan["floors"], variant["floors"]), 1):
+            rooms = {room["name"]: room for room in furnished["rooms"]}
+            items = [item for room in furnished["rooms"] for item in room["items"]]
+            view = grow(bounds(floor), TOP_VIEW_MARGIN)
+            found[(variant["name"], number, None)] = plan_render(floor, view, set(rooms), items, colours, folder)
+            for name, room in rooms.items():
+                outline = next(r["outline"] for r in floor["rooms"] if r["name"] == name)
+                view = grow(outline, TOP_VIEW_MARGIN)
+                found[(variant["name"], number, name)] = plan_render(
+                    floor, view, {name}, room["items"], colours, folder
+                )
+    return found
+
+
+def write(plan: dict, layouts: dict, path: Path, project: str, views: dict, images: dict | None = None) -> int:
     """Write the portfolio to path and return its page count. views: the 3D view files of render3d.views, by
-    variant name, floor number from 1, and room name, or None for the floor's cutaway; moods: mood image
-    files by variant name, floor number from 1, and room name."""
+    variant name, floor number from 1, and room name, or None for the floor's cutaway; images: the AI image
+    files of ai.current, by kind, variant name, floor number from 1, and room name, or None for a floor."""
+    images = images or {}
     figures = [cover(plan, layouts["variants"], project)]
+
+    def add_ai(variant: dict, number: int, room: str | None, kind: str) -> None:
+        if image := images.get((kind, variant["name"], number, room)):
+            figures.append(ai_page(variant, number, room, kind, image, project, len(figures) + 1))
+
     for variant in layouts["variants"]:
         pairs = list(zip(plan["floors"], variant["floors"]))
         for number, (floor, furnished) in enumerate(pairs, 1):
             figures.append(plan_page(floor, number, variant, furnished["rooms"], project, len(figures) + 1))
+            add_ai(variant, number, None, "floor")
             image = views[(variant["name"], number, None)]
             figures.append(cutaway(variant, number, image, project, len(figures) + 1))
         for number, (floor, furnished) in enumerate(pairs, 1):
             for room in furnished["rooms"]:
                 image = views[(variant["name"], number, room["name"])]
                 figures.append(room_sheet(floor, number, variant, room, image, project, len(figures) + 1))
+                add_ai(variant, number, room["name"], "room")
+                add_ai(variant, number, room["name"], "repaint")
         figures += schedule_pages(variant, project, len(figures) + 1)
         for number, (_, furnished) in enumerate(pairs, 1):
             for room in furnished["rooms"]:
-                if image := (moods or {}).get((variant["name"], number, room["name"])):
-                    figures.append(mood_page(variant, number, room["name"], image, project, len(figures) + 1))
+                add_ai(variant, number, room["name"], "mood")
     with matplotlib.rc_context({"pdf.fonttype": 42}), PdfPages(path) as pdf:
         for figure in figures:
             pdf.savefig(figure)

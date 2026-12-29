@@ -1,5 +1,6 @@
 """run-interior-layout's command line, interior.py, the test seam for every step (#66)."""
 
+import hashlib
 import io
 import itertools
 import json
@@ -30,9 +31,9 @@ from interior_plans import (
 
 # A script serving one skill stays in the skill (components.md), outside the pytest pythonpath.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civil/run-interior-layout/scripts"))
+import ai
 import interior
 import layout
-import mood
 import portfolio as portfolio_pages
 import render3d
 
@@ -783,13 +784,17 @@ def test_3d_cuts_walls_low_where_they_hide_a_room_from_the_camera(tmp_path):
 
 
 class Images:
-    """A stand-in for mood.request_image: records each prompt and answers with a small PNG."""
+    """A stand-in for ai.request_image: records each prompt with the image sent, and answers with a small PNG."""
 
     def __init__(self):
-        self.prompts = []
+        self.requests = []
 
-    def __call__(self, prompt: str) -> bytes:
-        self.prompts.append(prompt)
+    @property
+    def prompts(self) -> list[str]:
+        return [prompt for prompt, _ in self.requests]
+
+    def __call__(self, prompt: str, image: bytes | None = None) -> bytes:
+        self.requests.append((prompt, image))
         buffer = io.BytesIO()
         matplotlib.image.imsave(buffer, np.full((30, 40, 3), 0.6), format="png")
         return buffer.getvalue()
@@ -798,89 +803,163 @@ class Images:
 @pytest.fixture
 def images(monkeypatch) -> Images:
     fake = Images()
-    monkeypatch.setattr(mood, "request_image", fake)
-    monkeypatch.setenv(mood.KEY_VARIABLE, "fake-key-not-real")
+    monkeypatch.setattr(ai, "request_image", fake)
+    monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
     return fake
 
 
-def run_mood(root: Path, *flags: str) -> int:
-    return interior.main(["mood", "flat", *flags], root=root)
+def run_ai(root: Path, *flags: str, step: str = "ai") -> int:
+    return interior.main([step, "flat", *flags], root=root)
 
 
-def test_mood_requests_images_only_with_yes(images, tmp_path, capsys):
-    furnished(tmp_path)
+AI_PAGES = ("mood image", "AI top view", "AI 3D view")
+
+
+def page_titles(path: Path) -> list[str]:
+    """Each page's title: the text of its top 20 mm, above the rule under its title."""
+    return [
+        page.get_text(clip=pymupdf.Rect(0, 0, page.rect.width, 20 / 25.4 * 72)).strip() for page in pymupdf.open(path)
+    ]
+
+
+@pytest.mark.parametrize("step", ["ai", "mood"])
+def test_ai_requests_every_image_only_with_one_yes(step, images, tmp_path, capsys):
+    """Per variant of the two-bedroom plan (3 furnished rooms, 1 floor): 3 mood images, 3 room and 1 floor
+    AI top views from the to-scale plan renders, and 3 AI repaints of the Blender room views: 20 in all,
+    asked for in one question with the count and the cost, verifier retries included."""
+    path = furnished(tmp_path)
     capsys.readouterr()
-    assert run_mood(tmp_path) == 3
+    assert run_ai(tmp_path, step=step) == 3
     err = capsys.readouterr().err
-    assert "6 mood images" in err and "USD 0.07 each" in err and "USD 0.42" in err and "--yes" in err
-    assert images.prompts == []
-    assert not (tmp_path / ".projects/civil/flat/work/mood").exists()
-    assert run_mood(tmp_path, "--yes") == 0
-    assert "USD 0.42" in capsys.readouterr().out
-    assert len(images.prompts) == 6
+    assert "20 AI images" in err and "6 mood, 6 room top view, 2 floor top view, 6 3D repaint" in err
+    assert "USD 0.07 each" in err and "USD 1.40" in err and "USD 4.20" in err and "2 verifier retries" in err
+    assert "--yes" in err and err.count("needs the owner") == 1
+    assert images.requests == []
+    work = tmp_path / ".projects/civil/flat/work"
+    assert not any((work / folder).exists() for folder in ("mood", "ai-top", "ai-3d"))
+
+    assert run_ai(tmp_path, "--yes", step=step) == 0
+    assert "wrote 20 AI images" in (out := capsys.readouterr().out) and "USD 1.40" in out
+    assert len(images.requests) == 20
+    renders = {png.read_bytes() for png in (work / "3d").glob("*.png")}
+    plans = {png.read_bytes() for png in (work / "2d").glob("*.png")}
+    sent = [image for _, image in images.requests if image is not None]
+    assert len(sent) == 14 and all(image in renders | plans for image in sent)
+    assert sum(image in plans for image in sent) == 8
     for variant in layouts(tmp_path)["variants"]:
         for room in (room for floor in variant["floors"] for room in floor["rooms"]):
-            [prompt] = [p for p in images.prompts if f" {room['name']}," in p and variant["style"]["name"] in p]
+            [prompt] = [
+                p
+                for p, image in images.requests
+                if image is None and f" {room['name']}," in p and variant["style"]["name"] in p
+            ]
             assert "illustrative" in prompt and variant["style"]["look"] in prompt
             for item in room["items"]:
                 assert f"{item['name']} {item['size'][0]} x {item['size'][1]}" in prompt
-    assert len(list((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png"))) == 6
+
+    assert portfolio(tmp_path) == 0
+    assert "20 AI images" in capsys.readouterr().out
+    doc = pymupdf.open(path)
+    assert len(doc) == 1 + 2 * (1 + 1 + 3 + 1) + 20
+    titles = page_titles(path)
+    shown = [page for page, title in zip(doc, titles) if any(kind in title for kind in AI_PAGES)]
+    assert len(shown) == 20
+    for page in shown:
+        assert "Illustrative" in page.get_text() and len(page.get_image_info()) == 1
+    for variant in layouts(tmp_path)["variants"]:
+        mine = [
+            title.removeprefix(f"{variant['name']}: {variant['style']['name']}, ")
+            for title in titles
+            if title.startswith(f"{variant['name']}:")
+        ]
+        assert mine[:3] == ["furnished plan, Floor 1", "AI top view, Floor 1", "cutaway, Floor 1"]
+        for room in variant["floors"][0]["rooms"]:
+            k = mine.index(f"room sheet, {room['name']}")
+            assert mine[k + 1 : k + 3] == [
+                f"AI top view, {room['name']}, Floor 1",
+                f"AI 3D view, {room['name']}, Floor 1",
+            ]
+        assert sum(title.startswith("mood image") for title in mine) == 3
 
 
-def test_mood_requests_only_the_images_not_made_yet(images, tmp_path, capsys):
+def test_ai_requests_only_the_images_not_made_yet(images, tmp_path, capsys):
     furnished(tmp_path)
-    assert run_mood(tmp_path, "--yes") == 0
+    assert run_ai(tmp_path, "--yes") == 0
     next((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png")).unlink()
     capsys.readouterr()
-    assert run_mood(tmp_path) == 3
-    assert "1 mood image" in (err := capsys.readouterr().err) and "USD 0.07" in err and "5 already made" in err
-    assert run_mood(tmp_path, "--yes") == 0
-    assert len(images.prompts) == 7
-    assert run_mood(tmp_path) == 0
-    assert "all 6 mood images already made" in capsys.readouterr().out
+    assert run_ai(tmp_path) == 3
+    err = capsys.readouterr().err
+    assert "1 AI image to make: 1 mood" in err and "USD 0.07 each" in err and "19 already made" in err
+    assert run_ai(tmp_path, "--yes") == 0
+    assert len(images.requests) == 21
+    assert run_ai(tmp_path) == 0
+    assert "all 20 AI images already made" in capsys.readouterr().out
 
 
-def test_mood_fails_clearly_without_the_gemini_key(images, tmp_path, monkeypatch, capsys):
+def test_ai_requests_again_only_the_images_of_a_changed_room(images, tmp_path, capsys):
+    """A room whose pieces change gets new images of it and of its floor; every other image is kept."""
     furnished(tmp_path)
-    monkeypatch.delenv(mood.KEY_VARIABLE)
-    assert run_mood(tmp_path, "--yes") == 1
+    assert run_ai(tmp_path, "--yes") == 0
+    path = tmp_path / ".projects/civil/flat/work/layouts.json"
+    changed = json.loads(path.read_text())
+    room = changed["variants"][0]["floors"][0]["rooms"][0]
+    room["items"] = room["items"][:-1]
+    path.write_text(json.dumps(changed))
+    capsys.readouterr()
+    assert run_ai(tmp_path) == 3
+    assert "4 AI images to make: 1 mood, 1 room top view, 1 floor top view, 1 3D repaint" in capsys.readouterr().err
+
+
+def test_ai_fails_clearly_without_the_gemini_key(images, tmp_path, monkeypatch, capsys):
+    furnished(tmp_path)
+    monkeypatch.delenv(ai.KEY_VARIABLE)
+    assert run_ai(tmp_path, "--yes") == 1
     assert "GEMINI_API_KEY" in capsys.readouterr().err
-    assert images.prompts == []
+    assert images.requests == []
 
 
-def test_mood_refuses_without_layouts(images, tmp_path, capsys):
+def test_ai_refuses_without_layouts(images, tmp_path, capsys):
     two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
     assert read(tmp_path) == 0
-    assert run_mood(tmp_path, "--yes") == 1
+    assert run_ai(tmp_path, "--yes") == 1
     assert "work/layouts.json is missing: run furnish first" in capsys.readouterr().err
-    assert images.prompts == []
+    assert images.requests == []
 
 
-def test_portfolio_shows_each_mood_image_captioned_illustrative(images, tmp_path):
-    path = furnished(tmp_path)
-    assert run_mood(tmp_path, "--yes") == 0
-    assert portfolio(tmp_path) == 0
-    doc = pymupdf.open(path)
-    moods = [page for page in doc if "mood image" in page.get_text()]
-    assert len(doc) == 1 + 2 * (1 + 1 + 3 + 1) + 6
-    for variant in layouts(tmp_path)["variants"]:
-        for room in (room for floor in variant["floors"] for room in floor["rooms"]):
-            [page] = [p for p in moods if sheets([p.get_text()], variant["name"], f"mood image, {room['name']}")]
-            assert "illustrative" in page.get_text().lower() and len(page.get_image_info()) == 1
-
-
-def test_mood_keeps_one_image_per_floors_room_when_floors_share_room_names(images, tmp_path, capsys):
+def test_ai_keeps_one_image_per_floors_room_when_floors_share_room_names(images, tmp_path, capsys):
     two_bedroom_pdf(project(tmp_path) / "input/plan.pdf", pages=2)
     assert read(tmp_path) == 0
     assert furnish(tmp_path, "--variants", "2") == 0
     capsys.readouterr()
-    assert run_mood(tmp_path, "--yes") == 0
-    assert "wrote 12 mood images" in capsys.readouterr().out
-    assert len(images.prompts) == 12
+    assert run_ai(tmp_path, "--yes") == 0
+    assert "wrote 40 AI images" in capsys.readouterr().out
+    assert len(images.requests) == 40
     assert len(list((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png"))) == 12
-    assert run_mood(tmp_path) == 0 and len(images.prompts) == 12
+    assert run_ai(tmp_path) == 0 and len(images.requests) == 40
     assert portfolio(tmp_path) == 0
-    assert "12 mood images" in capsys.readouterr().out
-    doc = pymupdf.open(tmp_path / ".projects/civil/flat/portfolio.pdf")
-    titles = [page.get_text().splitlines()[0] for page in doc if "mood image" in page.get_text()]
-    assert len(titles) == len(set(titles)) == 12
+    assert "40 AI images" in capsys.readouterr().out
+    titles = [t for t in page_titles(tmp_path / ".projects/civil/flat/portfolio.pdf") if any(k in t for k in AI_PAGES)]
+    assert len(titles) == len(set(titles)) == 40
+
+
+def test_ai_keeps_the_mood_images_made_before_the_other_kinds(images, tmp_path, capsys):
+    """Mood images paid for before the AI top views and repaints existed keep their files and are not paid again."""
+    furnished(tmp_path)
+    plan_json = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    for variant in layouts(tmp_path)["variants"]:
+        for number, (floor, furnished_floor) in enumerate(zip(plan_json["floors"], variant["floors"]), 1):
+            outlines = {room["name"]: room["outline"] for room in floor["rooms"]}
+            for room in furnished_floor["rooms"]:
+                text = ai.mood_prompt(room, outlines[room["name"]], variant["style"])
+                digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+                stem = f"floor-{number}-{ai.slug(room['name'])}-{digest}.png"
+                kept = tmp_path / ".projects/civil/flat/work/mood" / ai.slug(variant["name"]) / stem
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                kept.write_bytes(images("earlier"))
+    images.requests.clear()
+    capsys.readouterr()
+    assert run_ai(tmp_path) == 3
+    assert (
+        "14 AI images to make: 6 room top view, 2 floor top view, 6 3D repaint; 6 already made"
+        in capsys.readouterr().err
+    )

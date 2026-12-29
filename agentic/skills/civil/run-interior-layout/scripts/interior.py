@@ -3,7 +3,7 @@
 Usage: uv run agentic/skills/civil/run-interior-layout/scripts/interior.py read PROJECT
          [--sheet N] [--room NAME=x0,y0,x1,y1] [--calibrate a,b=MM]
        uv run agentic/skills/civil/run-interior-layout/scripts/interior.py furnish PROJECT [--variants 2|3]
-       uv run --env-file .env agentic/skills/civil/run-interior-layout/scripts/interior.py mood PROJECT [--yes]
+       uv run --env-file .env agentic/skills/civil/run-interior-layout/scripts/interior.py ai PROJECT [--yes]
        uv run agentic/skills/civil/run-interior-layout/scripts/interior.py portfolio PROJECT
 
 PROJECT is a workspace .projects/civil/PROJECT/ with input/ (one DWG or DXF, or vector
@@ -19,14 +19,17 @@ scale from a 1:N note or the longest labelled dimension, cross-checked against t
 furnish: two or three checked layout variants of work/plan.json into work/layouts.json
 (scripts/layout.py); a furnishable room no arrangement fits stops for the owner, named with the
 rules its closest arrangement breaks.
-mood: AI photoreal mood images, one per furnished room per variant, into work/mood/
-(scripts/mood.py). Without --yes it stops for the owner with the count of images not made yet and
-their cost (about USD 0.07 each) and requests nothing; only --yes, the owner's yes for this run,
-requests them, with GEMINI_API_KEY from .env. Images already made from the same prompt are kept.
+ai (alias mood): every AI image of the run (scripts/ai.py): per variant a mood image per furnished room, an
+AI top view per furnished room and per floor redrawn from its to-scale plan (rendered into work/2d/), and an
+AI repaint of each Blender room view (rendered into work/3d/). Without --yes it stops for the owner with one
+question: the count of images not made yet by kind and their cost, about USD 0.07 each, up to three times
+that with the verifier's retries, and requests nothing; only --yes, the owner's yes for this run, requests
+them, with GEMINI_API_KEY from .env. Images already made from the same prompt and source are kept.
 portfolio: portfolio.pdf from work/plan.json and work/layouts.json (scripts/portfolio.py): a
-cover, then per variant the furnished plan of each floor to a stated scale with its 3D cutaway, a
-sheet per furnished room with its 3D view, the furniture schedule, and a page per current mood
-image in work/mood/, captioned illustrative. The 3D views are rendered in Blender
+cover, then per variant the furnished plan of each floor to a stated scale with its AI top view and its 3D
+cutaway, a sheet per furnished room with its 3D view, followed by its AI top view and AI 3D view, the
+furniture schedule, and the mood images; each AI image made by ai, on a page of its own captioned
+illustrative. The 3D views are rendered in Blender
 (scripts/render3d.py), each piece modelled by its type, about 30 s each, into work/3d/, where an
 unchanged view is reused; without Blender it exits 1 naming `brew install --cask blender`.
 
@@ -40,8 +43,8 @@ import re
 import sys
 from pathlib import Path
 
+import ai
 import layout
-import mood
 import plan
 import portfolio
 import render3d
@@ -65,10 +68,10 @@ def parser() -> argparse.ArgumentParser:
     read.add_argument("--calibrate", metavar="a,b=MM", help="the length of a PDF span")
     furnish = steps.add_parser("furnish", help="furnish checked layout variants into work/layouts.json")
     furnish.add_argument("--variants", type=int, choices=(2, 3), default=2)
-    mood = steps.add_parser("mood", help="AI mood images, only with --yes")
-    mood.add_argument("--yes", action="store_true", help="the owner's yes for this run")
+    images = steps.add_parser("mood", aliases=["ai"], help="every AI image of the run, only with --yes")
+    images.add_argument("--yes", action="store_true", help="the owner's yes for this run")
     portfolio = steps.add_parser("portfolio", help="write portfolio.pdf")
-    for step in (read, furnish, mood, portfolio):
+    for step in (read, furnish, images, portfolio):
         step.add_argument("project", help="the workspace .projects/civil/PROJECT/")
     return top
 
@@ -171,20 +174,30 @@ def furnished(workspace: Path) -> tuple[dict, dict]:
     return json.loads((work / "plan.json").read_text()), json.loads((work / "layouts.json").read_text())
 
 
-def make_mood(workspace: Path, args: argparse.Namespace) -> str:
-    """Make the missing mood images on the owner's yes, and return what was made and its cost."""
+def ai_images(workspace: Path, drawing: dict, layouts: dict) -> tuple[list[ai.Job], dict, str]:
+    """Every AI image of the run, with the exact sources they are made from rendered: the plans, and the 3D
+    views of render3d.views, returned with its summary."""
+    work = workspace / "work"
+    views, rendered = render3d.views(drawing, layouts, work / "3d")
+    plans = portfolio.plan_renders(drawing, layouts, work / "2d")
+    return ai.jobs(drawing, layouts, views, plans, work), views, rendered
+
+
+def make_ai(workspace: Path, args: argparse.Namespace) -> str:
+    """Make the run's missing AI images on the owner's yes, and return what was made and its cost."""
     drawing, layouts = furnished(workspace)
-    return mood.generate(drawing, layouts, workspace / "work" / "mood", args.yes)
+    jobs, _, _ = ai_images(workspace, drawing, layouts)
+    return ai.generate(jobs, args.yes)
 
 
 def make_portfolio(workspace: Path, args: argparse.Namespace) -> str:
     """Write portfolio.pdf and return a summary of it."""
     drawing, layouts = furnished(workspace)
-    moods = mood.current(drawing, layouts, workspace / "work" / "mood")
-    views, rendered = render3d.views(drawing, layouts, workspace / "work" / "3d")
-    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, views, moods)
+    jobs, views, rendered = ai_images(workspace, drawing, layouts)
+    images = ai.current(jobs)
+    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, views, images)
     summary = f"wrote portfolio.pdf: {len(layouts['variants'])} variants, {pages} pages"
-    return rendered + "\n" + summary + (f", {len(moods)} mood images" if moods else "")
+    return rendered + "\n" + summary + (f", {len(images)} AI images" if images else "")
 
 
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
@@ -205,8 +218,8 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
         if args.step == "furnish":
             print(furnish(workspace, args))
             return 0
-        if args.step == "mood":
-            print(make_mood(workspace, args))
+        if args.step in ("mood", "ai"):
+            print(make_ai(workspace, args))
             return 0
         print(make_portfolio(workspace, args))
         return 0
