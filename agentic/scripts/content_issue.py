@@ -37,7 +37,9 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
                       hours logged that week, the long-form and Shorts counts, the total, and
                       the pilot verdict, pass when the week has at least channel.yaml cadence
                       long_form_per_week and shorts_per_week within owner_hours_per_week,
-                      else fail with reasons (short cadence, hours over budget)
+                      else fail with reasons (short cadence, hours over budget); a music
+                      channel has no cadence, so its summary is each track's hours and the
+                      total, with no verdict
 
 A content issue is one video (D-047): labels kind:youtube, channel:<name>,
 content-type:*, and one youtube-stage:*, a body with a Brief section, and
@@ -486,10 +488,11 @@ def iso_week(text: str) -> tuple[datetime.date, datetime.date]:
     return monday, monday + datetime.timedelta(days=6)
 
 
-def week_summary(issues: list[dict], cadence: dict, start: datetime.date, end: datetime.date) -> dict:
-    """Each video's owner hours logged from start to end, the long-form and Shorts counts, and the
-    pilot verdict: pass when the week has at least the channel's cadence of long-form and Shorts
-    within its weekly owner-hours budget, else fail with the reasons (lower cadence or raise budget)."""
+def week_summary(issues: list[dict], cadence: dict | None, start: datetime.date, end: datetime.date) -> dict:
+    """Each video's owner hours logged from start to end and the total; with a cadence (a video channel),
+    also the long-form and Shorts counts and the pilot verdict: pass when the week has at least the
+    cadence of long-form and Shorts within its weekly owner-hours budget, else fail with the reasons
+    (lower cadence or raise budget). A music channel has no cadence, so no verdict."""
     videos = []
     for issue in sorted(issues, key=lambda i: i["number"]):
         _, kind, _ = require_video(issue)
@@ -498,6 +501,8 @@ def week_summary(issues: list[dict], cadence: dict, start: datetime.date, end: d
             num, title, state = issue["number"], issue["title"], issue["state"]
             videos.append({"number": num, "title": title, "type": kind, "state": state, "hours": round(spent, 2)})
     total = round(sum(v["hours"] for v in videos), 2)
+    if cadence is None:
+        return {"videos": videos, "hours": total}
     budget = cadence["owner_hours_per_week"]
     long_form = sum(v["type"] == "long-form" for v in videos)
     shorts = sum(v["type"] == "short" for v in videos)
@@ -525,7 +530,7 @@ def cmd_summary(gh: GitHub, config: Config, args: argparse.Namespace, root: Path
     channel = youtube_channel.load(args.channel, root).config
     issues = gh.all_issues([KIND, channel["labels"]["channel"]])
     report = {"channel": args.channel, "week": args.week, "from": str(start), "to": str(end)}
-    print(json.dumps(report | week_summary(issues, channel["cadence"], start, end), indent=2))
+    print(json.dumps(report | week_summary(issues, channel.get("cadence"), start, end), indent=2))
     return 0
 
 

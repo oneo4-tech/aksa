@@ -153,7 +153,8 @@ uv run agentic/scripts/content_issue.py stage 14 research
 uv run agentic/scripts/content_issue.py hours 14 --stage idea --hours 1.5   # --date YYYY-MM-DD to log a past day
 # Weekly pilot summary (JSON): per-video hours that ISO week, long-form and Shorts counts,
 # total vs channel.yaml cadence.owner_hours_per_week; verdict pass only with at least the
-# cadence's long-form and Shorts within the budget, else fail with reasons
+# cadence's long-form and Shorts within the budget, else fail with reasons; a music
+# channel (no cadence) gets each track's hours and the total, no verdict
 uv run agentic/scripts/content_issue.py summary --channel testlab --week 2026-W44
 ```
 

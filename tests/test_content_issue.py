@@ -8,7 +8,7 @@ import content_issue as ci
 import pytest
 from github_issues import GitHubError
 from test_factory_issue import FakeGitHub as FactoryFakeGitHub
-from test_youtube_channel import workspace
+from test_youtube_channel import music_workspace, workspace
 
 LABEL = "channel:example-lab"
 
@@ -669,6 +669,27 @@ def test_summary_verdict_names_both_a_short_cadence_and_hours_over_the_budget(gh
         "fail",
         ["long-form 0 of the cadence's 1", "Shorts 1 of the cadence's 2", "hours 6 over the budget of 5"],
     )
+
+
+def test_summary_of_a_music_channel_reports_each_tracks_hours_and_the_total_without_a_verdict(gh, tmp_path, capsys):
+    music_workspace(tmp_path)
+    label = "channel:example-music"
+    video(
+        gh, 1, kind="track", label=label, comments=[hours("idea", 1, "2026-10-26"), hours("recording", 2, "2026-10-28")]
+    )
+    video(gh, 2, kind="track", label=label, comments=[hours("editing", 0.5, "2026-10-30")])
+    video(gh, 3, kind="track", label=label, comments=[hours("idea", 1, "2026-11-02")])  # next week
+    assert summary(gh, tmp_path, capsys) == {
+        "channel": "example",
+        "week": "2026-W44",
+        "from": "2026-10-26",
+        "to": "2026-11-01",
+        "videos": [
+            {"number": 1, "title": "Video 1", "type": "track", "state": "OPEN", "hours": 3},
+            {"number": 2, "title": "Video 2", "type": "track", "state": "OPEN", "hours": 0.5},
+        ],
+        "hours": 3.5,
+    }
 
 
 @pytest.mark.parametrize("week", ["2026-44", "2026-W54", "W44"])
