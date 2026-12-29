@@ -1,0 +1,12 @@
+# Furnishing styles read by scripts/layout.py: variant A takes the first, B the second, C the third.
+# Each names the look and the colours the portfolio draws furniture, floor, and accents in.
+styles:
+  - name: Warm minimal
+    look: light oak, linen, off-white walls, brass accents
+    colours: {furniture: '#c9a77c', floor: '#f3ece1', accent: '#b08d57'}
+  - name: Scandinavian
+    look: pale birch, white, soft grey textiles, green plants
+    colours: {furniture: '#e2d6c2', floor: '#f6f4f0', accent: '#7f9c86'}
+  - name: Contemporary contrast
+    look: walnut, charcoal upholstery, matte black metal, warm lighting
+    colours: {furniture: '#6f4e37', floor: '#e9e5df', accent: '#2f2f2f'}

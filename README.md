@@ -49,13 +49,22 @@ brew install vhs
   && curl -L -o FiraCode.ttf 'https://github.com/google/fonts/raw/main/ofl/firacode/FiraCode%5Bwght%5D.ttf')   # into the home folder
 ```
 
+Interior layouts (`run-interior-layout`) read DWG drawings through LibreDWG's `dwg2dxf` (DXF and vector PDF plans need nothing more) and render their 3D views in Blender (tested with 5.2):
+
+```sh
+brew install libredwg
+brew install --cask blender
+```
+
+Their optional AI images need `GEMINI_API_KEY` in `.env`, and `ANTHROPIC_API_KEY` for the independent check of each image.
+
 The Knowledge Base (`.kb`) is its own git repository with `inbox/`, `raw/`, `wiki/`, and `outputs/`; see `agentic/rules/knowledge.md`.
 
 ## Checks
 
 ```sh
 uv run pytest            # scripts and repository invariants
-uv run pytest -m media   # real-media render tests, locally only (Chrome, ffmpeg, whisper-cli, fonts, macOS say)
+uv run pytest -m media   # real-media render tests, locally only (Chrome, ffmpeg, whisper-cli, fonts, macOS say, LibreDWG, Blender)
 uv run ruff check .
 uv run ruff format --check .
 ```
