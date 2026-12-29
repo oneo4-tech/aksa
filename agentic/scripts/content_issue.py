@@ -158,6 +158,8 @@ def load_config(path: Path, factory: Path) -> Config:
         skips, own = (spec or {}).get("skips"), (spec or {}).get("gates")
         if kind not in TYPES or not isinstance(skips, list) or not isinstance(own, dict):
             raise Error(f"{path.name}: types.{kind} needs a known type with 'skips' and 'gates'")
+        if not own:
+            raise Error(f"{path.name}: types.{kind} needs at least one gate")
         kept = [stage for stage in stages if stage not in skips]
         if any(stage not in stages for stage in skips) or any(stage not in kept[:-1] for stage in own.values()):
             raise Error(f"{path.name}: types.{kind} must skip known stages and gate kept stages that are not the last")

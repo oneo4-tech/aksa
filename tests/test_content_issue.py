@@ -528,6 +528,16 @@ def test_config_refuses_a_type_gate_on_a_stage_the_type_skips(tmp_path):
         ci.load_config(config, ci.FACTORY_CONFIG)
 
 
+def test_config_refuses_a_type_with_an_empty_gates_map(tmp_path):
+    text = ci.CONFIG.read_text()
+    start = text.index("    gates:\n      1: idea")
+    text = text[:start] + "    gates: {}\n" + text[text.index("\n\n", start) + 1 :]
+    config = tmp_path / "content.yaml"
+    config.write_text(text)
+    with pytest.raises(ci.Error, match="types.track needs at least one gate"):
+        ci.load_config(config, ci.FACTORY_CONFIG)
+
+
 # hours
 
 

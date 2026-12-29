@@ -27,7 +27,7 @@ gates:
   3: review    # final video
 
 # Content types whose path differs from the full one above: the stages each skips,
-# and its own gates (gate -> the stage it closes). A type not listed takes every
+# and its own gates (at least one; gate -> the stage it closes). A type not listed takes every
 # stage and the gates above. The gate 2 citation check runs only for a type that
 # keeps the research stage.
 types:
