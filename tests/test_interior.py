@@ -1,5 +1,6 @@
 """run-interior-layout's command line, interior.py, the test seam for every step (#66)."""
 
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -11,9 +12,10 @@ from interior_plans import DIMENSIONS, DOORS, INCH, ROOMS, pdf_x, two_bedroom_dw
 # A script serving one skill stays in the skill (components.md), outside the pytest pythonpath.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civil/run-interior-layout/scripts"))
 import interior
+import layout
 
 
-@pytest.mark.parametrize("step", ["furnish", "mood", "portfolio"])
+@pytest.mark.parametrize("step", ["mood", "portfolio"])
 def test_a_step_not_built_yet_fails_clearly(step, capsys):
     assert interior.main([step, "flat"]) == 1
     assert f"{step}: not built yet" in capsys.readouterr().err
@@ -241,3 +243,94 @@ def test_read_refuses_a_flag_that_does_not_fit_the_input(drawing, argv, tmp_path
     make(project(tmp_path) / "input" / drawing)
     assert read(tmp_path, *argv) == 2
     assert argv[0] in capsys.readouterr().err
+
+
+def furnish(root: Path, *flags: str) -> int:
+    return interior.main(["furnish", "flat", *flags], root=root)
+
+
+def layouts(root: Path) -> dict:
+    return json.loads((root / ".projects/civil/flat/work/layouts.json").read_text())
+
+
+def plan_rooms(root: Path) -> dict:
+    """Each room of the plan as layout.check takes it: name and outline with its floor's elements, by name."""
+    plan = json.loads((root / ".projects/civil/flat/work/plan.json").read_text())
+    keys = ("walls", "windows", "doors", "fixtures")
+    return {
+        room["name"]: {"name": room["name"], "outline": room["outline"]} | {key: floor[key] for key in keys}
+        for floor in plan["floors"]
+        for room in floor["rooms"]
+    }
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_furnish_writes_checked_variants_that_differ_in_arrangement(count, tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
+    assert read(tmp_path) == 0
+    assert furnish(tmp_path, "--variants", str(count)) == 0
+    variants = layouts(tmp_path)["variants"]
+    assert len(variants) == count
+    assert len({variant["style"]["name"] for variant in variants}) == count
+    checked = plan_rooms(tmp_path)
+    arrangements = []
+    for variant in variants:
+        furnished = {room["name"]: room for floor in variant["floors"] for room in floor["rooms"]}
+        assert furnished.keys() == {"LIVING", "BEDROOM 1", "BEDROOM 2"}
+        for name, room in furnished.items():
+            assert room["items"] and layout.check(checked[name], room["items"]) == [], name
+        arrangements.append(
+            {name: (room["anchor"], frozenset(i["name"] for i in room["items"])) for name, room in furnished.items()}
+        )
+    assert all(a != b for a, b in itertools.combinations(arrangements, 2))
+    assert f"{count} variants" in capsys.readouterr().out
+
+
+def test_furnish_stops_naming_a_room_with_no_valid_arrangement(tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
+    assert read(tmp_path) == 0
+    path = tmp_path / ".projects/civil/flat/work/plan.json"
+    plan = json.loads(path.read_text())
+    room = next(room for room in plan["floors"][0]["rooms"] if room["name"] == "BEDROOM 2")
+    x0, y0, _, _ = room["outline"]
+    room["outline"] = [x0, y0, x0 + 2000, y0 + 2000]
+    path.write_text(json.dumps(plan))
+    assert furnish(tmp_path) == 3
+    err = capsys.readouterr().err
+    assert "BEDROOM 2" in err and "double bed: " in err
+    assert "BEDROOM 1" not in err
+    assert not (tmp_path / ".projects/civil/flat/work/layouts.json").exists()
+
+
+def test_furnish_refuses_without_a_plan(tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
+    assert furnish(tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "work/plan.json" in err and "run read first" in err
+
+
+@pytest.mark.parametrize(
+    ("make", "note"),
+    [
+        (lambda folder: two_bedroom_pdf(folder / "plan.pdf"), "door swing and window sill rules had nothing to check"),
+        (lambda folder: two_bedroom_dxf(folder / "plan.dxf", unsized=("BEDROOM 1",)), "BEDROOM 1: unverified"),
+    ],
+    ids=["pdf-floor", "unverified-room"],
+)
+def test_furnish_says_what_it_could_not_check(make, note, tmp_path, capsys):
+    make(project(tmp_path) / "input")
+    assert read(tmp_path) == 0
+    capsys.readouterr()
+    assert furnish(tmp_path) == 0
+    assert note in capsys.readouterr().out
+
+
+def test_furnish_stops_when_fewer_different_layouts_fit_than_variants_asked(tmp_path, capsys):
+    # A bedroom just big enough for its bed against the top or the bottom wall: two layouts, no more.
+    room = {"name": "BEDROOM", "written": None, "outline": [0, 0, 2700, 2950], "status": "unverified"}
+    floor = {"rooms": [room], "walls": [], "windows": [], "doors": [], "fixtures": []}
+    (project(tmp_path) / "work").mkdir()
+    (tmp_path / ".projects/civil/flat/work/plan.json").write_text(json.dumps({"units": "mm", "floors": [floor]}))
+    assert furnish(tmp_path, "--variants", "3") == 3
+    assert "--variants 2" in capsys.readouterr().err
+    assert furnish(tmp_path, "--variants", "2") == 0

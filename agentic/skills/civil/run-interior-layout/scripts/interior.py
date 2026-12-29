@@ -15,12 +15,14 @@ close, in mm plan coordinates; --calibrate a,b=MM scales PDF plans: a horizontal
 x=b on the page, in PDF points from its left edge, is MM long. Each PDF page is a floor, its
 scale from a 1:N note or the longest labelled dimension, cross-checked against the others within
 3%; a raster or scanned PDF is refused.
-furnish: two or three checked layout variants into work/layouts.json.
+furnish: two or three checked layout variants of work/plan.json into work/layouts.json
+(scripts/layout.py); a furnishable room no arrangement fits stops for the owner, named with the
+rules its closest arrangement breaks.
 mood: prints the AI image count and cost; only --yes, the owner's yes for this run,
 requests them.
 portfolio: the portfolio PDF.
 
-furnish, mood, and portfolio are not built yet: each exits 1 saying so (#66).
+mood and portfolio are not built yet: each exits 1 saying so (#66).
 
 Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs
 the owner (what, and the flag that answers it).
@@ -32,6 +34,7 @@ import re
 import sys
 from pathlib import Path
 
+import layout
 import plan
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
@@ -108,6 +111,41 @@ def read(workspace: Path, args: argparse.Namespace) -> str:
     return "\n".join([f"wrote work/plan.json: {len(result['floors'])} floor(s), {len(rooms)} rooms", *scales, *lines])
 
 
+def placed(item: dict) -> str:
+    """A piece as the summary names it: its name, and the wall it stands against."""
+    return f"{item['name']} against the {item['against']} wall" if item["against"] else f"{item['name']} centred"
+
+
+def furnish(workspace: Path, args: argparse.Namespace) -> str:
+    """Write work/layouts.json and return a summary of it, with what the check could not check."""
+    source = workspace / "work" / "plan.json"
+    if not source.exists():
+        raise plan.PlanError("work/plan.json is missing: run read first")
+    drawing = json.loads(source.read_text())
+    result = layout.furnish(drawing, args.variants)
+    (workspace / "work" / "layouts.json").write_text(json.dumps(result, indent=1) + "\n")
+    lines = [f"wrote work/layouts.json: {len(result['variants'])} variants"]
+    for variant in result["variants"]:
+        rooms = [room for floor in variant["floors"] for room in floor["rooms"]]
+        lines.append(f"{variant['name']}, {variant['style']['name']}:")
+        lines += [f"  {room['name']}: " + ", ".join(placed(item) for item in room["items"]) for room in rooms]
+    for number, floor in enumerate(drawing["floors"], 1):
+        missing = [rule for rule, key in (("door swing", "doors"), ("window sill", "windows")) if not floor[key]]
+        if missing:
+            lines.append(
+                f"floor {number}: the drawing shows no {' or '.join(k for k in ('doors', 'windows') if not floor[k])};"
+                f" the {' and '.join(missing)} rule{'s' if len(missing) > 1 else ''} had nothing to check"
+            )
+    furnished = {room["name"] for floor in result["variants"][0]["floors"] for room in floor["rooms"]}
+    lines += [
+        f"{room['name']}: unverified outline, no written size; check it on the rendered plan"
+        for floor in drawing["floors"]
+        for room in floor["rooms"]
+        if room["name"] in furnished and room["status"] == "unverified"
+    ]
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     try:
         args = parser().parse_args(argv)
@@ -122,6 +160,9 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     try:
         if args.step == "read":
             print(read(workspace, args))
+            return 0
+        if args.step == "furnish":
+            print(furnish(workspace, args))
             return 0
     except plan.PlanError as error:
         print(f"{args.step}: {error}", file=sys.stderr)
