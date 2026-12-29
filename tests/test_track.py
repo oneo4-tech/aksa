@@ -340,3 +340,130 @@ def test_render_refuses_a_track_without_a_brief(tmp_path, capsys, monkeypatch):
     code, _, err = render(tmp_path, capsys, monkeypatch, fake)
     assert code == 2 and "brief.yaml" in err
     assert fake.bodies == []
+
+
+# edit: a multi-turn Lyria 4 edit of a kept version, chained by its interaction id.
+
+
+def edit(root, capsys, monkeypatch, fake, *flags, key=KEY):
+    if key is None:
+        monkeypatch.delenv(track.KEY_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(track.KEY_VARIABLE, key)
+    args = flags or ("--from", "v1", "--kind", "section", "--note", "make the breakdown sparser")
+    code = track.main(["edit", "example", str(TRACK), *args], post=fake.post, root=root)
+    out = capsys.readouterr()
+    assert KEY not in out.out + out.err
+    return code, out.out, out.err
+
+
+def answered(data, interaction):
+    return answer(data) | {"id": interaction}
+
+
+def test_render_records_the_interaction_id_of_each_version(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(wav(), "turn-1")))[0] == 0
+    assert json.loads((path / "render.json").read_text())[0]["interaction"] == "turn-1"
+
+
+def test_an_edit_writes_v2_keeps_v1_and_logs_both_costs(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    first, second = wav(240), wav(245)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(first, "turn-1")))[0] == 0
+    fake = Fake(answered(second, "turn-2"))
+    code, out, _ = edit(
+        tmp_path, capsys, monkeypatch, fake, "--from", "v1", "--kind", "section", "--note", "sparser breakdown"
+    )
+    assert code == 0
+    body = fake.bodies[0]
+    assert body["model"] == "lyria-4" and body["previous_interaction_id"] == "turn-1"
+    assert body["response_format"] == {"type": "audio", "mime_type": "audio/wav"}
+    assert "sparser breakdown" in body["input"] and fake.keys == [KEY]
+    assert (path / "versions" / "v1.wav").read_bytes() == first
+    assert (path / "versions" / "v2.wav").read_bytes() == second
+    log = json.loads((path / "render.json").read_text())
+    assert [(e["version"], e["kind"], e["cost_usd"]) for e in log] == [("v1", "render", 0.10), ("v2", "section", 0.10)]
+    assert log[1]["from"] == "v1" and log[1]["note"] == "sparser breakdown" and log[1]["interaction"] == "turn-2"
+    assert json.loads(out.splitlines()[-1])["version"] == "v2"
+
+
+@pytest.mark.parametrize("kind", ["section", "stem", "extend"])
+def test_each_edit_kind_frames_the_note_for_lyria(tmp_path, capsys, monkeypatch, kind):
+    rendered(tmp_path)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(wav(), "turn-1")))[0] == 0
+    fake = Fake(answered(wav(250), "turn-2"))
+    assert edit(tmp_path, capsys, monkeypatch, fake, "--from", "v1", "--kind", kind, "--note", "a cello line")[0] == 0
+    assert fake.bodies[0]["input"] == track.EDITS[kind].format(note="a cello line")
+
+
+def test_an_edit_never_overwrites_a_version(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    first, second, third = wav(240), wav(241), wav(242)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(first, "turn-1")))[0] == 0
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(second, "turn-2")))[0] == 0
+    fake = Fake(answered(third, "turn-3"))
+    assert edit(tmp_path, capsys, monkeypatch, fake)[0] == 0
+    assert fake.bodies[0]["previous_interaction_id"] == "turn-1"
+    versions = [(path / "versions" / f"v{k}.wav").read_bytes() for k in (1, 2, 3)]
+    assert versions == [first, second, third]
+
+
+def test_an_edit_refuses_a_blocked_name_in_the_note_before_any_request(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(wav(), "turn-1")))[0] == 0
+    fake = Fake()
+    code, _, err = edit(
+        tmp_path, capsys, monkeypatch, fake, "--from", "v1", "--kind", "stem", "--note", "pads like EXÄMPLE artist"
+    )
+    assert code == 3 and "Example Artist" in err
+    assert fake.bodies == [] and sorted(p.name for p in (path / "versions").iterdir()) == ["v1.wav"]
+
+
+def test_an_edit_stops_before_any_request_without_the_key(tmp_path, capsys, monkeypatch):
+    rendered(tmp_path)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(wav(), "turn-1")))[0] == 0
+    fake = Fake()
+    code, _, err = edit(tmp_path, capsys, monkeypatch, fake, key=None)
+    assert code == 1 and track.KEY_VARIABLE in err and fake.bodies == []
+
+
+@pytest.mark.parametrize("log", [None, [{"version": "v1", "kind": "render"}], [{"version": "v2", "interaction": "x"}]])
+def test_an_edit_refuses_a_version_without_a_kept_interaction(tmp_path, capsys, monkeypatch, log):
+    path = rendered(tmp_path)
+    (path / "versions").mkdir()
+    (path / "versions" / "v1.wav").write_bytes(wav())
+    if log is not None:
+        (path / "render.json").write_text(json.dumps(log))
+    fake = Fake()
+    code, _, err = edit(tmp_path, capsys, monkeypatch, fake)
+    assert code == 2 and "v1" in err and fake.bodies == []
+
+
+def test_an_edit_refuses_a_version_whose_file_is_gone(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    (path / "render.json").write_text(json.dumps([{"version": "v1", "interaction": "turn-1"}]))
+    fake = Fake()
+    code, _, err = edit(tmp_path, capsys, monkeypatch, fake)
+    assert code == 2 and "v1.wav" in err and fake.bodies == []
+
+
+def test_a_blocked_edit_names_the_edit_step_and_keeps_earlier_versions(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    first = wav()
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(first, "turn-1")))[0] == 0
+    code, _, err = edit(tmp_path, capsys, monkeypatch, Fake(track.Blocked("HTTP 429: quota exceeded")))
+    assert code == 4 and "blocked" in err and "track.py edit example 7 --from v1" in err
+    assert sorted(p.name for p in (path / "versions").iterdir()) == ["v1.wav"]
+    assert (path / "versions" / "v1.wav").read_bytes() == first
+    assert [e["version"] for e in json.loads((path / "render.json").read_text())] == ["v1"]
+
+
+def test_an_edit_outside_the_minutes_range_keeps_no_version_and_logs_its_cost(tmp_path, capsys, monkeypatch):
+    path = rendered(tmp_path)
+    assert render(tmp_path, capsys, monkeypatch, Fake(answered(wav(), "turn-1")))[0] == 0
+    code, _, err = edit(tmp_path, capsys, monkeypatch, Fake(answered(wav(5.5 * 60), "turn-2")))
+    assert code == 3 and "minutes" in err
+    assert sorted(p.name for p in (path / "versions").iterdir()) == ["v1.wav"]
+    log = json.loads((path / "render.json").read_text())
+    assert log[1]["version"] is None and log[1]["cost_usd"] == 0.10 and log[1]["kind"] == "section"

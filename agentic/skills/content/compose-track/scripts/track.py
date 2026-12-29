@@ -4,6 +4,8 @@ Usage: uv run agentic/skills/content/compose-track/scripts/track.py brief CHANNE
          --bpm BPM --key KEY --mood MOOD --arc ARC --lead LEAD [--vocal]
        uv run agentic/skills/content/compose-track/scripts/track.py lyrics CHANNEL N [--approve]
        uv run --env-file .env agentic/skills/content/compose-track/scripts/track.py render CHANNEL N
+       uv run --env-file .env agentic/skills/content/compose-track/scripts/track.py edit CHANNEL N
+         --from V<K> --kind section|stem|extend --note TEXT
 
 brief: loads the channel (youtube_channel.py, kind music) and holds each choice to its
 channel.yaml style: bpm inside style.bpm (low and high included), key in style.keys, mood
@@ -34,16 +36,25 @@ are not approved as they stand. The key is GEMINI_API_KEY, read from .env by uv 
 --env-file .env and never printed; a missing key stops before any request. The returned
 WAV is written byte for byte, C2PA metadata kept, to videos/<N>/versions/v<K>.wav, K the
 next number, unless its length (from the WAV header) falls outside style.minutes: then no
-version is kept. Each billed request appends {version, kind, model, cost_usd, time} (and
-refused, for a refused length) to videos/<N>/render.json; prints the entry, file, and
-seconds as JSON. Earlier versions are never touched.
+version is kept. Each billed request appends {kind, model, cost_usd, time, version,
+interaction} (interaction the response id; refused, for a refused length) to
+videos/<N>/render.json; prints the entry, file, and seconds as JSON. Earlier versions are
+never touched.
+
+edit: one Lyria 4 edit turn on version V<K>: the render request plus previous_interaction_id,
+the interaction render.json logs for V<K> (the server keeps it, 55 days on the paid tier).
+The note names its target in plain text (a M:SS window or named section, one stem, or an
+extension), framed by --kind as EDITS gives. Refused before any request: a blocked name in
+the note; bad input: V<K> with no file or no logged interaction id. The answer is kept and
+logged as render's, with kind the edit kind, from, and note, and never overwrites a version.
 
 Exit codes: 0 written, 1 a Gemini or file error or the key missing, 2 bad input (an
 invalid or non-music channel, a track folder not filed by content_issue.py new, a choice
-outside the style, an arrangement outside style.minutes, a missing brief or lyrics file),
+outside the style, an arrangement outside style.minutes, a missing brief or lyrics file,
+an edit's version with no file or interaction id),
 3 refused (a blocked name, unapproved lyrics, audio outside style.minutes), 4 blocked
 (HTTP 429 quota or a Lyria content block; rerun the named step later or after changing
-the brief).
+the brief or note).
 """
 
 import argparse
@@ -55,6 +66,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 import unicodedata
 import urllib.error
@@ -82,6 +94,13 @@ BEATS_PER_BAR = 4
 # about 4 minutes at 120 to 124 BPM.
 ARRANGEMENT = [("intro", 16), ("build", 16), ("breakdown", 32), ("build", 16), ("drop", 32), ("outro", 16)]
 CHOICES = {"key": "keys", "mood": "moods", "arc": "arcs", "lead": "leads"}  # choice -> its style list
+# Each edit kind's turn text: Lyria 4 takes the target (a M:SS window, a named section, one stem) in the prompt
+# text, one stem change per turn, and keeps the rest when asked (music-generation docs, multi-turn editing).
+EDITS = {
+    "section": "{note} Keep everything outside that section identical.",
+    "stem": "Change one stem only: {note} Keep every other stem unchanged.",
+    "extend": "{note} Keep the existing song intact.",
+}
 
 
 class BadInput(Exception):
@@ -194,8 +213,10 @@ def prompt(brief: dict, lyrics: str | None) -> str:
     return "\n".join(lines)
 
 
-def request_body(text: str) -> dict:
-    return {"model": MODEL, "input": text, "response_format": {"type": "audio", "mime_type": "audio/wav"}}
+def request_body(text: str, previous: str | None = None) -> dict:
+    """A Lyria 4 request for WAV; previous, the interaction id an edit turn continues (stored server-side)."""
+    body = {"model": MODEL, "input": text, "response_format": {"type": "audio", "mime_type": "audio/wav"}}
+    return body | {"previous_interaction_id": previous} if previous else body
 
 
 def http_error(status: int, body: bytes) -> ApiError:
@@ -307,10 +328,38 @@ def read_brief(folder: Path) -> dict:
         raise BadInput(f"videos/{folder.name}/brief.yaml: not valid YAML ({error})") from None
 
 
-def log(folder: Path, entry: dict) -> None:
+def read_log(folder: Path) -> list[dict]:
     path = folder / "render.json"
-    entries = json.loads(path.read_text()) if path.exists() else []
-    path.write_text(json.dumps([*entries, entry], indent=1) + "\n")
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def log(folder: Path, entry: dict) -> None:
+    (folder / "render.json").write_text(json.dumps([*read_log(folder), entry], indent=1) + "\n")
+
+
+def keep(channel: youtube_channel.Channel, folder: Path, response: dict, entry: dict) -> dict:
+    """Writes response's WAV as the next version, byte for byte, unless its length falls outside style.minutes;
+    logs entry, the billed request, with the version and the interaction id either way."""
+    data = audio_from(response)
+    length = duration(data)
+    entry |= {"version": None, "interaction": response.get("id")}
+    low, high = channel.config["style"]["minutes"]
+    if not low * 60 <= length <= high * 60:
+        entry["refused"] = f"{length:.1f} s is outside style.minutes {low} to {high} minutes"
+        log(folder, entry)
+        raise Refused(f"{entry['kind']}: {entry['refused']}; no version kept, try again")
+    versions = folder / "versions"
+    versions.mkdir(exist_ok=True)
+    taken = [int(m[1]) for p in versions.glob("v*.wav") if (m := re.fullmatch(r"v(\d+)\.wav", p.name))]
+    entry["version"] = f"v{max(taken, default=0) + 1}"
+    (versions / f"{entry['version']}.wav").write_bytes(data)
+    log(folder, entry)
+    return entry | {"file": f"videos/{folder.name}/versions/{entry['version']}.wav", "seconds": round(length, 1)}
+
+
+def need_key(key: str | None) -> None:
+    if not key:
+        raise ApiError(f"{KEY_VARIABLE} is not set: put it in .env and run with uv run --env-file .env")
 
 
 def render(channel: youtube_channel.Channel, number: int, key: str | None, post: Post) -> dict:
@@ -331,23 +380,27 @@ def render(channel: youtube_channel.Channel, number: int, key: str | None, post:
             f"videos/{number}/lyrics.md is not approved as it stands; the owner approves it with "
             f"track.py lyrics {channel.name} {number} --approve"
         )
-    if not key:
-        raise ApiError(f"{KEY_VARIABLE} is not set: put it in .env and run with uv run --env-file .env")
-    data = audio_from(post(request_body(text), key))
-    length = duration(data)
-    entry = {"version": None, "kind": "render", "model": MODEL, "cost_usd": COST_USD, "time": now()}
-    low, high = channel.config["style"]["minutes"]
-    if not low * 60 <= length <= high * 60:
-        entry["refused"] = f"{length:.1f} s is outside style.minutes {low} to {high} minutes"
-        log(folder, entry)
-        raise Refused(f"render: {entry['refused']}; no version kept, render again")
-    versions = folder / "versions"
-    versions.mkdir(exist_ok=True)
-    taken = [int(m[1]) for p in versions.glob("v*.wav") if (m := re.fullmatch(r"v(\d+)\.wav", p.name))]
-    entry["version"] = f"v{max(taken, default=0) + 1}"
-    (versions / f"{entry['version']}.wav").write_bytes(data)
-    log(folder, entry)
-    return entry | {"file": f"videos/{number}/versions/{entry['version']}.wav", "seconds": round(length, 1)}
+    need_key(key)
+    response = post(request_body(text), key)
+    return keep(channel, folder, response, {"kind": "render", "model": MODEL, "cost_usd": COST_USD, "time": now()})
+
+
+def edit(
+    channel: youtube_channel.Channel, number: int, source: str, kind: str, note: str, key: str | None, post: Post
+) -> dict:
+    """One Lyria 4 edit turn on version source, chained by its logged interaction id; writes the next version."""
+    folder = track_folder(channel, number)
+    if not (folder / "versions" / f"{source}.wav").is_file():
+        raise BadInput(f"videos/{number}/versions/{source}.wav: no such version")
+    interaction = next((e.get("interaction") for e in read_log(folder) if e.get("version") == source), None)
+    if not interaction:
+        raise BadInput(f"{source}: render.json keeps no interaction id for it, so it cannot be edited; render again")
+    if found := blocked_in(note, channel.config["blocked_names"]):
+        raise Refused("blocked names in the note, describe the sound instead:\n  " + "\n  ".join(found))
+    need_key(key)
+    response = post(request_body(EDITS[kind].format(note=note), interaction), key)
+    entry = {"kind": kind, "from": source, "note": note, "model": MODEL, "cost_usd": COST_USD, "time": now()}
+    return keep(channel, folder, response, entry)
 
 
 def main(argv: list[str] | None = None, post: Post = gemini, root: Path = REPO_ROOT) -> int:
@@ -356,7 +409,8 @@ def main(argv: list[str] | None = None, post: Post = gemini, root: Path = REPO_R
     brief = commands.add_parser("brief", help="write the track brief from the owner's choices")
     lyrics = commands.add_parser("lyrics", help="show or record the owner's approval of videos/<n>/lyrics.md")
     render_ = commands.add_parser("render", help="render the next version with Lyria 4 from the brief")
-    for command in (brief, lyrics, render_):
+    edit_ = commands.add_parser("edit", help="refine a version with one Lyria 4 edit turn into the next version")
+    for command in (brief, lyrics, render_, edit_):
         command.add_argument("channel")
         command.add_argument("number", type=int, help="the track's content issue number")
     brief.add_argument("--bpm", type=int, required=True)
@@ -364,6 +418,9 @@ def main(argv: list[str] | None = None, post: Post = gemini, root: Path = REPO_R
         brief.add_argument(f"--{choice}", required=True)
     brief.add_argument("--vocal", action="store_true", help="a vocal track; instrumental without it")
     lyrics.add_argument("--approve", action="store_true", help="record the lyrics as they stand as approved")
+    edit_.add_argument("--from", dest="source", required=True, metavar="V<K>", help="the version to edit, as v1")
+    edit_.add_argument("--kind", required=True, choices=EDITS)
+    edit_.add_argument("--note", required=True, help="the change, naming its section, stem, or extension")
     args = parser.parse_args(argv)
     try:
         channel = youtube_channel.load(args.channel, root)
@@ -377,8 +434,11 @@ def main(argv: list[str] | None = None, post: Post = gemini, root: Path = REPO_R
             if args.approve:
                 approve_lyrics(folder)
             result = {"lyrics": f"videos/{args.number}/lyrics.md", "approved": approved(folder, read_lyrics(folder))}
-        else:
+        elif args.command == "render":
             result = render(channel, args.number, os.environ.get(KEY_VARIABLE), post)
+        else:
+            key = os.environ.get(KEY_VARIABLE)
+            result = edit(channel, args.number, args.source, args.kind, args.note, key, post)
     except (youtube_channel.ChannelError, BadInput) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -386,10 +446,13 @@ def main(argv: list[str] | None = None, post: Post = gemini, root: Path = REPO_R
         print(f"refused: {error}", file=sys.stderr)
         return 3
     except Blocked as error:
+        step = f"{args.command} {args.channel} {args.number}"
+        if args.command == "edit":
+            step += f" --from {args.source} --kind {args.kind} --note {shlex.quote(args.note)}"
         print(
             f"blocked: Gemini: {error}; earlier versions are untouched. Rerun when the quota resets, or after "
-            f"changing the brief: uv run --env-file .env {Path(__file__).relative_to(REPO_ROOT)} render "
-            f"{args.channel} {args.number}",
+            f"changing the {'note' if args.command == 'edit' else 'brief'}: uv run --env-file .env "
+            f"{Path(__file__).relative_to(REPO_ROOT)} {step}",
             file=sys.stderr,
         )
         return 4
