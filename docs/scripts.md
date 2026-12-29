@@ -129,10 +129,10 @@ Content scripts import `load(channel)` and the pure writing checks `banned_phras
 
 One GitHub issue per video, kept apart from factory runs by `kind:youtube` (D-047). Labels, stage order, and gates: `config/content.yaml`; `needs:owner` comes from `config/factory.yaml`.
 
-- Labels: `kind:youtube`, `channel:<name>` (from `channel.yaml` `labels.channel`, created on demand), `content-type:long-form|short`, one `youtube-stage:*`
-- Stages: idea, research, script, demo, recording, editing, packaging, review, ready; one forward at a time
-- Gates: leaving `idea` (gate 1), `demo` (gate 2), and `review` (gate 3) needs the owner's yes, recorded as a `YouTube: gate N approved.` comment
-- Gate 2 is refused while `videos/<n>/citations.json` (in the workspace of the channel named by the issue's `YouTube: filed for channel` comment) is missing or invalid, or has any claim never checked, changed since checked, or not found; the refusal names each claim
+- Labels: `kind:youtube`, `channel:<name>` (from `channel.yaml` `labels.channel`, created on demand), `content-type:long-form|short|track`, one `youtube-stage:*`
+- Stages: idea, research, script, demo, recording, editing, packaging, review, ready; one forward at a time. A `track` (music) skips research, script, and demo, per `types.track` in `config/content.yaml`
+- Gates: leaving `idea` (gate 1), `demo` (gate 2), and `review` (gate 3) needs the owner's yes, recorded as a `YouTube: gate N approved.` comment; a `track`'s gate 2 closes `recording` (the rendered track)
+- For a type that keeps the research stage, gate 2 is refused while `videos/<n>/citations.json` (in the workspace of the channel named by the issue's `YouTube: filed for channel` comment) is missing or invalid, or has any claim never checked, changed since checked, or not found; the refusal names each claim
 - Hours: each entry is a dated `YouTube: hours `<stage>` +<h> on <date>.` comment; the body's `## Hours` table is the per-stage running total, rebuilt by the script from those comments
 
 ```bash

@@ -2,7 +2,7 @@
 
 Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
 
-  new CHANNEL --type long-form|short --title TITLE [--brief-file FILE]
+  new CHANNEL --type long-form|short|track --title TITLE [--brief-file FILE]
       [--parent N | --related N]
                       file a video at stage idea and create its videos/<issue-number>/ folder;
                       a Short cut from long-form N is its sub-issue (--parent), and an
@@ -18,11 +18,12 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
                       the queue of open videos, those waiting for the owner first
   gate N GATE --request | --approve
                       mark the video waiting for the owner at a gate, or record the
-                      owner's yes as a "YouTube: gate N approved." comment; gate 2 is
-                      refused while videos/<n>/citations.json in the workspace of the
-                      channel the video was filed for is missing or invalid, or has any
-                      claim not checked, changed since checked, or not found on its page
-                      (research-video's evidence.py writes and checks it)
+                      owner's yes as a "YouTube: gate N approved." comment; for a type
+                      that keeps the research stage, gate 2 is refused while
+                      videos/<n>/citations.json in the workspace of the channel the video
+                      was filed for is missing or invalid, or has any claim not checked,
+                      changed since checked, or not found on its page (research-video's
+                      evidence.py writes and checks it)
   hours N --stage STAGE --hours H [--date YYYY-MM-DD]
                       log the owner's hours on a stage (a dated "YouTube: hours" comment)
                       and rebuild the body's Hours table, one running total per stage;
@@ -41,10 +42,12 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
 A content issue is one video (D-047): labels kind:youtube, channel:<name>,
 content-type:*, and one youtube-stage:*, a body with a Brief section, and
 YouTube: comments for each state change. Labels, stages, and gates are in
-config/content.yaml. A video moves only to the next stage, and leaves a gate's
-stage only after that gate's approval: gate 1 the idea and angle, gate 2 the
-researched script and demo plan, gate 3 the final video. The Hours section is
-written only by this script, like the Feedback tracker section.
+config/content.yaml. A video moves only to the next stage of its content type's
+path, and leaves a gate's stage only after that gate's approval: gate 1 the idea
+and angle, gate 2 the researched script and demo plan, gate 3 the final video.
+A track skips research, script, and demo; its gates are 1 the brief (idea),
+2 the rendered track (recording), and 3 the final video (review). The Hours
+section is written only by this script, like the Feedback tracker section.
 
 Exit codes: 0 done, 1 GitHub, config, or file error, 2 bad input or an invalid
 channel, 3 refused (a move the stages or gates do not allow, a repair of a video
@@ -75,8 +78,9 @@ FACTORY_CONFIG = REPO_ROOT / "config" / "factory.yaml"
 
 KIND = "kind:youtube"
 OWNER = "needs:owner"
-TYPES = ["long-form", "short"]
+TYPES = ["long-form", "short", "track"]
 CITATION_GATE = 2  # the researched script: every claim's quote found on its live page (AC17)
+CITATION_STAGE = "research"  # the citation gate applies only to a type that keeps this stage
 
 APPROVED = re.compile(r"YouTube: gate (\d+) approved\.")
 FILED = re.compile(r"YouTube: filed for channel `([a-z0-9-]+)`")
@@ -106,11 +110,24 @@ class Refused(Exception):
 
 
 @dataclass
-class Config:
-    labels: dict[str, tuple[str, str]]
+class StagePath:
+    """The stages one content type moves through, in order, and its gates."""
+
     stages: list[str]
     gates: dict[int, str]  # gate -> the stage it closes
+
+
+@dataclass
+class Config:
+    labels: dict[str, tuple[str, str]]
+    stages: list[str]  # every stage, in production order
+    gates: dict[int, str]  # gate -> the stage it closes, for a type with every stage
     channel_label: tuple[str, str]
+    types: dict[str, StagePath]  # content types whose path skips stages
+
+    def path(self, kind: str) -> StagePath:
+        """The stage path of a content type: its own when configured, else every stage and the default gates."""
+        return self.types.get(kind) or StagePath(self.stages, self.gates)
 
 
 def _pair(value, what: str, path: Path) -> tuple[str, str]:
@@ -132,10 +149,23 @@ def load_config(path: Path, factory: Path) -> Config:
             raise Error(f"{path.name}: missing label {name!r}")
     if not stages or any(stage not in stages[:-1] for stage in gates.values()):
         raise Error(f"{path.name}: each gate must close a youtube-stage that is not the last")
+    types = {}
+    for kind, spec in (data.get("types") or {}).items():
+        skips, own = (spec or {}).get("skips"), (spec or {}).get("gates")
+        if kind not in TYPES or not isinstance(skips, list) or not isinstance(own, dict):
+            raise Error(f"{path.name}: types.{kind} needs a known type with 'skips' and 'gates'")
+        kept = [stage for stage in stages if stage not in skips]
+        if any(stage not in stages for stage in skips) or any(stage not in kept[:-1] for stage in own.values()):
+            raise Error(f"{path.name}: types.{kind} must skip known stages and gate kept stages that are not the last")
+        types[kind] = StagePath(kept, {int(k): v for k, v in own.items()})
     owner = (yaml.safe_load(factory.read_text()) or {}).get("labels", {}).get(OWNER)
     parsed[OWNER] = _pair(owner, f"label {OWNER!r}", factory)
     return Config(
-        parsed, stages, {int(k): v for k, v in gates.items()}, _pair(data.get("channel_label"), "channel_label", path)
+        parsed,
+        stages,
+        {int(k): v for k, v in gates.items()},
+        _pair(data.get("channel_label"), "channel_label", path),
+        types,
     )
 
 
@@ -203,18 +233,19 @@ def approved_gates(comments: list[str]) -> list[int]:
     return sorted({int(m[1]) for c in comments if (m := APPROVED.match(c.strip()))})
 
 
-def check_move(current: str, target: str, approved: list[int], config: Config) -> None:
-    """Allow only the next stage, and never out of a gate's stage without its approval."""
+def check_move(current: str, target: str, approved: list[int], config: Config, kind: str) -> None:
+    """Allow only the next stage of the type's path, and never out of a gate's stage without its approval."""
     if target not in config.stages:
         raise BadInput(f"unknown stage {target!r}; the stages are {', '.join(config.stages)}")
-    if current not in config.stages:
-        raise Refused(f"unknown current stage {current!r}; fix the youtube-stage label")
-    index = config.stages.index(current)
-    following = config.stages[index + 1] if index + 1 < len(config.stages) else None
+    path = config.path(kind)
+    if current not in path.stages:
+        raise Refused(f"unknown current stage {current!r} for a {kind}; fix the youtube-stage label")
+    index = path.stages.index(current)
+    following = path.stages[index + 1] if index + 1 < len(path.stages) else None
     if target != following:
         allowed = f"only to {following}" if following else "no further"
-        raise Refused(f"a video moves one stage forward; from {current} it moves {allowed}, not to {target}")
-    for gate, stage in config.gates.items():
+        raise Refused(f"a {kind} moves one stage forward; from {current} it moves {allowed}, not to {target}")
+    for gate, stage in path.gates.items():
         if stage == current and gate not in approved:
             raise Refused(
                 f"leaving {current} passes gate {gate}; record the owner's yes with 'gate <n> {gate} --approve'"
@@ -285,11 +316,12 @@ def cmd_new(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) ->
 
 def video_status(issue: dict, config: Config) -> dict:
     stage, kind, channel = require_video(issue)
-    if stage not in config.stages:
-        raise Refused(f"unknown stage {stage!r} on #{issue['number']}; fix the youtube-stage label")
+    path = config.path(kind)
+    if stage not in path.stages:
+        raise Refused(f"unknown stage {stage!r} for a {kind} on #{issue['number']}; fix the youtube-stage label")
     approved = approved_gates(issue["comments"])
-    index = config.stages.index(stage)
-    gate = next((g for g, s in config.gates.items() if s == stage and g not in approved), None)
+    index = path.stages.index(stage)
+    gate = next((g for g, s in path.gates.items() if s == stage and g not in approved), None)
     parent = PARENT.search(issue["body"])
     link = parent or RELATED.search(issue["body"])
     answer = youtube_channel.style_sections(issue["body"]).get(TRACKER, "")
@@ -301,7 +333,7 @@ def video_status(issue: dict, config: Config) -> dict:
         "channel": channel,
         "type": kind,
         "stage": stage,
-        "next": config.stages[index + 1] if index + 1 < len(config.stages) else None,
+        "next": path.stages[index + 1] if index + 1 < len(path.stages) else None,
         "gate": gate,
         "approved": approved,
         "waiting": OWNER in issue["labels"],
@@ -346,8 +378,8 @@ def cmd_status(gh: GitHub, config: Config, args: argparse.Namespace, root: Path)
 
 def cmd_stage(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) -> int:
     issue = gh.issue(args.number)
-    current, _, _ = require_video(issue)
-    check_move(current, args.stage, approved_gates(issue["comments"]), config)
+    current, kind, _ = require_video(issue)
+    check_move(current, args.stage, approved_gates(issue["comments"]), config, kind)
     # A video moves only once the owner has answered, so a move also ends any wait for the owner.
     remove = [f"youtube-stage:{current}"] + ([OWNER] if OWNER in issue["labels"] else [])
     # Add before remove, so an outage between the two leaves two stage labels, never none.
@@ -374,9 +406,11 @@ def cmd_repair(gh: GitHub, config: Config, args: argparse.Namespace, root: Path)
     if len(stages) == 1:
         raise Refused(f"#{args.number} has one stage label, youtube-stage:{stages[0]}; move it with 'stage'")
     # Allow the stage the comments last recorded, or what 'stage' would allow from it: no gate is skipped.
+    # A video whose content-type label is not single is held to the full path.
+    kinds = family(issue["labels"], "content-type")
     recorded = recorded_stage(issue["comments"], config)
     if args.stage != recorded:
-        check_move(recorded, args.stage, approved_gates(issue["comments"]), config)
+        check_move(recorded, args.stage, approved_gates(issue["comments"]), config, kinds[0] if len(kinds) == 1 else "")
     # Like 'stage': add before remove, and a move ends any wait for the owner.
     moved = args.stage != recorded and OWNER in issue["labels"]
     remove = [f"youtube-stage:{s}" for s in stages if s != args.stage] + ([OWNER] if moved else [])
@@ -518,10 +552,11 @@ def citation_problems(issue: dict, label: str, root: Path) -> list[str]:
 
 def cmd_gate(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) -> int:
     issue = gh.issue(args.number)
-    current, _, label = require_video(issue)
-    if args.gate not in config.gates:
-        raise BadInput(f"unknown gate {args.gate}; the gates are {', '.join(map(str, config.gates))}")
-    stage = config.gates[args.gate]
+    current, kind, label = require_video(issue)
+    path = config.path(kind)
+    if args.gate not in path.gates:
+        raise BadInput(f"unknown gate {args.gate}; the gates are {', '.join(map(str, path.gates))}")
+    stage = path.gates[args.gate]
     if current != stage:
         raise Refused(f"gate {args.gate} is decided at stage {stage}; #{args.number} is at {current}")
     if args.gate in approved_gates(issue["comments"]):
@@ -533,7 +568,8 @@ def cmd_gate(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) -
         gh.comment(args.number, f"YouTube: gate {args.gate} needs the owner.")
         print(f"#{args.number}: gate {args.gate} waits for the owner")
         return 0
-    if args.gate == CITATION_GATE and (problems := citation_problems(issue, label, root)):
+    cited = CITATION_STAGE in path.stages
+    if args.gate == CITATION_GATE and cited and (problems := citation_problems(issue, label, root)):
         raise Refused(
             f"gate {args.gate} needs every claim's quote found on its page; rerun research-video:\n  "
             + "\n  ".join(problems)
