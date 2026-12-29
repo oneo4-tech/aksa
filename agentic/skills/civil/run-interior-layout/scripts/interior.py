@@ -20,9 +20,11 @@ furnish: two or three checked layout variants of work/plan.json into work/layout
 rules its closest arrangement breaks.
 mood: prints the AI image count and cost; only --yes, the owner's yes for this run,
 requests them.
-portfolio: the portfolio PDF.
+portfolio: portfolio.pdf from work/plan.json and work/layouts.json (scripts/portfolio.py): a
+cover, then per variant the furnished plan of each floor to a stated scale, a sheet per furnished
+room, and the furniture schedule.
 
-mood and portfolio are not built yet: each exits 1 saying so (#66).
+mood is not built yet: it exits 1 saying so (#66).
 
 Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs
 the owner (what, and the flag that answers it).
@@ -36,6 +38,7 @@ from pathlib import Path
 
 import layout
 import plan
+import portfolio
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 PROJECT = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
@@ -146,6 +149,19 @@ def furnish(workspace: Path, args: argparse.Namespace) -> str:
     return "\n".join(lines)
 
 
+def make_portfolio(workspace: Path, args: argparse.Namespace) -> str:
+    """Write portfolio.pdf and return a summary of it."""
+    work = workspace / "work"
+    for name, step in (("plan.json", "read"), ("layouts.json", "furnish")):
+        if not (work / name).exists():
+            raise plan.PlanError(f"work/{name} is missing: run {step} first")
+    layouts = json.loads((work / "layouts.json").read_text())
+    pages = portfolio.write(
+        json.loads((work / "plan.json").read_text()), layouts, workspace / "portfolio.pdf", args.project
+    )
+    return f"wrote portfolio.pdf: {len(layouts['variants'])} variants, {pages} pages"
+
+
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     try:
         args = parser().parse_args(argv)
@@ -163,6 +179,9 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
             return 0
         if args.step == "furnish":
             print(furnish(workspace, args))
+            return 0
+        if args.step == "portfolio":
+            print(make_portfolio(workspace, args))
             return 0
     except plan.PlanError as error:
         print(f"{args.step}: {error}", file=sys.stderr)

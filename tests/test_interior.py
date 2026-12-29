@@ -2,10 +2,14 @@
 
 import itertools
 import json
+import math
+import re
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 import ezdxf
+import pymupdf
 import pytest
 from interior_plans import DIMENSIONS, DOORS, INCH, ROOMS, pdf_x, two_bedroom_dwg, two_bedroom_dxf, two_bedroom_pdf
 
@@ -15,7 +19,7 @@ import interior
 import layout
 
 
-@pytest.mark.parametrize("step", ["mood", "portfolio"])
+@pytest.mark.parametrize("step", ["mood"])
 def test_a_step_not_built_yet_fails_clearly(step, capsys):
     assert interior.main([step, "flat"]) == 1
     assert f"{step}: not built yet" in capsys.readouterr().err
@@ -334,3 +338,137 @@ def test_furnish_stops_when_fewer_different_layouts_fit_than_variants_asked(tmp_
     assert furnish(tmp_path, "--variants", "3") == 3
     assert "--variants 2" in capsys.readouterr().err
     assert furnish(tmp_path, "--variants", "2") == 0
+
+
+def portfolio(root: Path) -> int:
+    return interior.main(["portfolio", "flat"], root=root)
+
+
+def furnished(root: Path, variants: int = 2, **options) -> Path:
+    """Read and furnish the two-bedroom plan; the path its portfolio is written to."""
+    two_bedroom_dxf(project(root) / "input/plan.dxf", **options)
+    assert read(root) == 0
+    assert furnish(root, "--variants", str(variants)) == 0
+    return root / ".projects/civil/flat/portfolio.pdf"
+
+
+def text_rows(page) -> list[str]:
+    """A page's text as rows: the words sharing a baseline, left to right."""
+    rows = defaultdict(list)
+    for x0, _, _, y1, word, *_ in page.get_text("words"):
+        rows[round(y1)].append((x0, word))
+    return [" ".join(word for _, word in sorted(words)) for _, words in sorted(rows.items())]
+
+
+def sheets(pages: list[str], variant: str, kind: str) -> list[str]:
+    return [text for text in pages if f"{variant}:" in text and kind in text]
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_portfolio_has_cover_and_per_variant_plan_rooms_and_schedule(count, tmp_path, capsys):
+    path = furnished(tmp_path, count)
+    capsys.readouterr()
+    assert portfolio(tmp_path) == 0
+    assert "wrote portfolio.pdf" in capsys.readouterr().out
+    doc = pymupdf.open(path)
+    pages = [" ".join(text_rows(page)) for page in doc]
+    variants = layouts(tmp_path)["variants"]
+    assert "Furnished interior layout" in pages[0]
+    assert all(v["name"] in pages[0] and v["style"]["name"] in pages[0] for v in variants)
+    assert all("not a construction drawing" in text for text in pages)
+    plan = rooms(tmp_path)
+    for variant in variants:
+        [drawing] = sheets(pages, variant["name"], "furnished plan")
+        assert re.search(r"Scale 1:\d+", drawing) and variant["style"]["name"] in drawing
+        for name, room in plan.items():
+            x0, y0, x1, y1 = room["outline"]
+            assert f"{name} {room['written']}" in drawing and f"{x1 - x0:.0f} x {y1 - y0:.0f} mm" in drawing, name
+        assert "9449 mm" in drawing  # the building's overall width, 372 inches
+        furnished_rooms = [room for floor in variant["floors"] for room in floor["rooms"]]
+        for room in furnished_rooms:
+            [sheet] = sheets(pages, variant["name"], f"room sheet, {room['name']}")
+            x0, y0, x1, y1 = plan[room["name"]]["outline"]
+            assert f"{x1 - x0:.0f} mm" in sheet and f"{y1 - y0:.0f} mm" in sheet
+            for item in room["items"]:
+                assert f"{item['name']} {item['size'][0]} x {item['size'][1]}" in sheet, item["name"]
+        schedule = [
+            row
+            for text, page in zip(pages, doc)
+            if sheets([text], variant["name"], "furniture schedule")
+            for row in text_rows(page)
+        ]
+        for room in furnished_rooms:
+            for item in room["items"]:
+                height = layout.CATALOGUE["pieces"][item["name"]]["height"]
+                w, d = item["size"]
+                assert f"Floor 1 {room['name']} {item['name']} {w} x {d} x {height} 1" in schedule, item["name"]
+    assert len(doc) == 1 + count * (1 + 3 + 1)
+
+
+def line_lengths(page) -> list[float]:
+    """The length of every straight line drawn on a page, in PDF points."""
+    return [math.dist(item[1], item[2]) for path in page.get_drawings() for item in path["items"] if item[0] == "l"]
+
+
+def test_portfolio_draws_plans_and_room_sheets_at_their_stated_scale(tmp_path):
+    path = furnished(tmp_path)
+    assert portfolio(tmp_path) == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    wall = max(math.dist(w[:2], w[2:]) for w in plan["floors"][0]["walls"])
+    checked = 0
+    for page in pymupdf.open(path):
+        text = page.get_text()
+        if not (scale := re.search(r"Scale 1:(\d+)", text)):
+            continue
+        point = 72 / 25.4 / int(scale[1])  # PDF points per mm of building
+        if "furnished plan" in text:
+            spans = [wall]
+        else:
+            [name] = [name for name in rooms(tmp_path) if f"room sheet, {name}\n" in text]
+            x0, y0, x1, y1 = rooms(tmp_path)[name]["outline"]
+            spans = [x1 - x0, y1 - y0]
+        drawn = line_lengths(page)
+        for span in spans:
+            assert any(abs(length - span * point) <= 0.002 * span * point for length in drawn), (text[:60], span)
+        checked += 1
+    assert checked == 2 * (1 + 3)
+
+
+def test_portfolio_leaves_out_the_drawings_existing_furniture(tmp_path):
+    path = furnished(tmp_path, furniture=True)
+    assert portfolio(tmp_path) == 0
+    page = next(page for page in pymupdf.open(path) if "furnished plan" in page.get_text())
+    point = 72 / 25.4 / int(re.search(r"Scale 1:(\d+)", page.get_text())[1])
+    assert not any(abs(length - 1234.5 * point) < 0.5 for length in line_lengths(page))
+
+
+def test_portfolio_refuses_without_layouts(tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
+    assert read(tmp_path) == 0
+    assert portfolio(tmp_path) == 1
+    assert "work/layouts.json is missing: run furnish first" in capsys.readouterr().err
+    assert not (tmp_path / ".projects/civil/flat/portfolio.pdf").exists()
+
+
+@pytest.mark.parametrize("colours", [3, 6])
+def test_portfolio_cover_keeps_each_variants_palette_above_the_next_heading(colours, tmp_path):
+    furnished(tmp_path, 3)
+    path = tmp_path / ".projects/civil/flat/work/layouts.json"
+    data = json.loads(path.read_text())
+    for k, variant in enumerate(data["variants"]):
+        parts = ["furniture", "floor", "accent"] + [f"extra{i}" for i in range(colours - 3)]
+        variant["style"]["colours"] = {part: f"#{k * 80 + 20:02x}{i * 40 + 10:02x}80" for i, part in enumerate(parts)}
+    path.write_text(json.dumps(data))
+    assert portfolio(tmp_path) == 0
+    cover = pymupdf.open(tmp_path / ".projects/civil/flat/portfolio.pdf")[0]
+    words = cover.get_text("words")
+    fills = [(path["rect"], path["fill"]) for path in cover.get_drawings() if path.get("fill")]
+    variants = data["variants"]
+    for variant, after in itertools.pairwise(variants):
+        heading = next(w for w in words if w[4] == after["name"].split()[-1] + ":")  # "B:" of "Variant B:"
+        for colour in variant["style"]["colours"].values():
+            rgb = tuple(int(colour[k : k + 2], 16) / 255 for k in (1, 3, 5))
+            boxes = [rect for rect, fill in fills if fill == pytest.approx(rgb, abs=0.01)]
+            boxes += [pymupdf.Rect(w[:4]) for w in words if w[4] == colour]
+            assert len(boxes) == 2, colour
+            assert all(box.y1 <= heading[1] for box in boxes), (colour, after["name"])

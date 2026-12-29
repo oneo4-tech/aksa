@@ -5,7 +5,7 @@ drawing, in millimetres by default: 9-inch walls drawn as their two faces on lay
 broken at each door and window opening; doors (leaf and swing) on DOOR; windows on WINDOW;
 a WC block, basin, and kitchen counter on FIXTURE; two linear dimensions on DIM; and each
 room's label with its written clear size, such as BEDROOM 1 12'0"X11'0", on TEXT.
-Options draw it in inches, put each room's name above its size as two texts, leave one
+Options draw it in inches, add a line of existing furniture, put each room's name above its size as two texts, leave one
 room's wall out, or repeat the plan as several sheets side by side.
 two_bedroom_dwg converts it with LibreDWG's dxf2dwg (media tests only).
 two_bedroom_pdf draws the same plan as a vector PDF at 1:50 with PyMuPDF: wall faces in a
@@ -78,9 +78,11 @@ def two_bedroom_dxf(
     unsized: tuple[str, ...] = (),
     rename: dict[str, str] | None = None,
     title: str | None = None,
+    furniture: bool = False,
 ) -> Path:
     """Write the plan; units 'mm' or 'in'; open_room leaves that room's right wall face out; unsized
-    rooms are labelled by name only; rename moves the entities of a layer to another layer name; title is a name-only label below the plan."""
+    rooms are labelled by name only; rename moves the entities of a layer to another layer name; title is a name-only label below the plan;
+    furniture adds a 1234.5 mm line in the living room on layer FURNITURE, as drawings keep existing furniture."""
     doc = ezdxf.new(units=ezdxf.units.MM if units == "mm" else ezdxf.units.IN, setup=True)
     msp = doc.modelspace()
     for layer in ("WALL", "DOOR", "WINDOW", "FIXTURE", "DIM", "TEXT"):
@@ -90,6 +92,10 @@ def two_bedroom_dxf(
     wc.add_lwpolyline([(0, 0), (20 * scale, 0), (20 * scale, 30 * scale), (0, 30 * scale)], close=True)
     for sheet in range(sheets):
         draw(msp, scale, sheet * (OUTER[2] + SHEET_GAP), split_labels, open_room, unsized)
+    if furniture:
+        doc.layers.add("FURNITURE")
+        mm = scale / INCH
+        msp.add_line((1000 * mm, 1000 * mm), (2234.5 * mm, 1000 * mm), dxfattribs={"layer": "FURNITURE"})
     if title:
         msp.add_text(title, height=150 * scale / INCH, dxfattribs={"layer": "TEXT", "insert": (0, -60 * scale)})
     for entity in msp:

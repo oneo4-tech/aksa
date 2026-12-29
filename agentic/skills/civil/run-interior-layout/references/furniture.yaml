@@ -1,19 +1,19 @@
 # Furniture catalogue read by scripts/layout.py: which rooms are furnished, and with what.
 # A room is furnished when its name fullmatches, case-insensitively, a pattern of one kind below.
 # Its anchor piece goes in first, against each wall in turn; the optional pieces are added when they fit.
-# A piece's size is its width along the wall it stands against by its depth from that wall, in mm;
-# a centre piece stands free in the middle of the room, turned either way.
+# A piece's size is its width along the wall it stands against by its depth from that wall, and its
+# height its top above the floor, all in mm; a centre piece stands free in the middle of the room, turned either way.
 pieces:
-  double bed: {kind: bed, size: [1500, 2000]}
-  wardrobe: {kind: storage, size: [1200, 600]}
-  dresser: {kind: storage, size: [1000, 450]}
-  three-seat sofa: {kind: seating, size: [2000, 850]}
-  armchair: {kind: seating, size: [800, 800]}
-  tv unit: {kind: storage, size: [1600, 400]}
-  dining set: {kind: table, size: [1200, 1500], place: centre}  # a 4-seat table with its chairs pulled in
-  sideboard: {kind: storage, size: [1200, 450]}
-  desk: {kind: table, size: [1200, 600]}
-  bookshelf: {kind: storage, size: [900, 350]}
+  double bed: {kind: bed, size: [1500, 2000], height: 500}
+  wardrobe: {kind: storage, size: [1200, 600], height: 2100}
+  dresser: {kind: storage, size: [1000, 450], height: 800}
+  three-seat sofa: {kind: seating, size: [2000, 850], height: 850}
+  armchair: {kind: seating, size: [800, 800], height: 800}
+  tv unit: {kind: storage, size: [1600, 400], height: 500}
+  dining set: {kind: table, size: [1200, 1500], height: 750, place: centre}  # a 4-seat table with its chairs pulled in
+  sideboard: {kind: storage, size: [1200, 450], height: 800}
+  desk: {kind: table, size: [1200, 600], height: 750}
+  bookshelf: {kind: storage, size: [900, 350], height: 1800}
 rooms:
   bedroom: {names: ['.*bed\s*room.*', 'm\.?\s*bed.*', 'bed\s*\d*'], anchor: double bed, optional: [wardrobe, dresser]}
   living: {names: ['.*living.*', '.*drawing.*', '.*lounge.*', 'hall'], anchor: three-seat sofa, optional: [tv unit, armchair]}
