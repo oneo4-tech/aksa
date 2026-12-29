@@ -22,6 +22,7 @@ Deterministic operations in `agentic/scripts/`. All have tests in `tests/`.
 | `assemble.py` (skill `render-video`) | Assemble the clips, narration, and music bed into the final video with two-pass loudness and captions from the script | `CHANNEL N` |
 | `thumbnail.py` (skill `design-thumbnail`) | Compose a video's thumbnail, or up to 3 candidates and their contact sheet, from a layout template with the exact challenge text, around cached, text-free Gemini art or none | `CHANNEL N --text [--text ...] [--subject] [--layout] [--code --mark --marker --chip] [--candidates] [--new-art]`, or `--pick K` |
 | `branding.py` (skill `brand-channel`) | Generate the channel's avatar, banner, watermark, and wordmarks from the logo spec geometry and palette, as SVG and PNG | `CHANNEL` |
+| `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, held to the channel style profile | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]` |
 | `check_pr_review.py` | CI gate: verify `review-component` in PR body | — |
 | `new_worktree.py` | Create git worktree with links + vendor folders | `<branch>` |
 
@@ -273,6 +274,17 @@ uv run agentic/skills/content/package-video/scripts/package.py testlab 14 --vide
 ```
 
 Exit codes: 0 written, 1 file error, 2 bad input (invalid channel, missing or invalid `metadata.json`, `script.json`, or `scenes.json`, a link that is not a YouTube video), 3 refused (a packaging rule, a missing demo link or citations, `--video-url` before packaging).
+
+### track.py (`compose-track`)
+
+`brief` loads a music channel (`youtube_channel.py`, kind `music`) and holds each choice to its `channel.yaml` `style`: `--bpm` inside `style.bpm` (ends included), `--key` in `style.keys`, `--mood` in `style.moods`, `--arc` in `style.arcs`, `--lead` in `style.leads`; `--vocal` marks a vocal track (instrumental without it). Writes `videos/<n>/brief.yaml` with `choices` (`bpm`, `key`, `mood`, `arc`, `lead`, `vocal`), `traits` (`style.traits`), `arrangement` (each `{section, bars, start}`, start in seconds: intro 16, build 16, breakdown 32, build 16, drop 32, outro 16, 128 bars), `bars`, and `seconds` (bars x 4 x 60 / bpm, about 4 minutes at 120 to 124 BPM). Refuses, naming each problem, a choice outside the style and an arrangement whose length is outside `style.minutes`. Writing again replaces the brief.
+
+```bash
+# Prints JSON (brief, bars, seconds)
+uv run agentic/skills/content/compose-track/scripts/track.py brief musiclab 120 --bpm 122 --key "A minor" --mood euphoric --arc "slow burn" --lead arpeggio
+```
+
+Exit codes: 0 written, 1 file error, 2 bad input (invalid or non-music channel, no `videos/<n>/` from `content_issue.py new`, a choice outside the style, an arrangement outside `style.minutes`).
 
 ---
 
