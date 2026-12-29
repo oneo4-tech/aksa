@@ -118,7 +118,7 @@ def read(workspace: Path, args: argparse.Namespace) -> str:
 
 def placed(item: dict) -> str:
     """A piece as the summary names it: its name, and the wall it stands against."""
-    return f"{item['name']} against the {item['against']} wall" if item["against"] else f"{item['name']} centred"
+    return f"{item['name']} against the {item['against']} wall" if item["against"] else f"{item['name']} free standing"
 
 
 def furnish(workspace: Path, args: argparse.Namespace) -> str:

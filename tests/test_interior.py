@@ -14,7 +14,17 @@ import matplotlib.image
 import numpy as np
 import pymupdf
 import pytest
-from interior_plans import DIMENSIONS, DOORS, INCH, ROOMS, pdf_x, two_bedroom_dwg, two_bedroom_dxf, two_bedroom_pdf
+from interior_plans import (
+    DIMENSIONS,
+    DOORS,
+    INCH,
+    OUTER,
+    ROOMS,
+    pdf_x,
+    two_bedroom_dwg,
+    two_bedroom_dxf,
+    two_bedroom_pdf,
+)
 
 # A script serving one skill stays in the skill (components.md), outside the pytest pythonpath.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civil/run-interior-layout/scripts"))
@@ -288,6 +298,66 @@ def test_furnish_writes_checked_variants_that_differ_in_arrangement(count, tmp_p
     assert f"{count} variants" in capsys.readouterr().out
 
 
+def furnished_rooms(root: Path, name: str) -> list[tuple[list[float], dict]]:
+    """Each variant's furnished room called name, with its plan outline and its pieces by name."""
+    two_bedroom_dxf(project(root) / "input/plan.dxf")
+    assert read(root) == 0
+    assert furnish(root, "--variants", "3") == 0
+    outline = plan_rooms(root)[name]["outline"]
+    found = []
+    for variant in layouts(root)["variants"]:
+        [room] = [room for floor in variant["floors"] for room in floor["rooms"] if room["name"] == name]
+        pieces = defaultdict(list)
+        for item in room["items"]:
+            pieces[item["name"]].append(item)
+        found.append((outline, pieces))
+    return found
+
+
+def along(box, side: str) -> tuple[float, float]:
+    """A box's span along a wall on side."""
+    return (box[0], box[2]) if side in "NS" else (box[1], box[3])
+
+
+def centre(span) -> float:
+    return (span[0] + span[1]) / 2
+
+
+OPPOSITE = dict(zip("NESW", "SWNE"))
+
+
+def test_furnish_faces_the_sofa_to_the_tv_unit_around_a_coffee_table(tmp_path):
+    living = furnished_rooms(tmp_path, "LIVING")
+    for _, pieces in living:
+        [sofa], [tv], [table] = pieces["three-seat sofa"], pieces["tv unit"], pieces["coffee table"]
+        side = sofa["against"]
+        assert tv["against"] == OPPOSITE[side]
+        assert abs(centre(along(sofa["box"], side)) - centre(along(tv["box"], side))) <= 50
+        assert abs(centre(along(table["box"], side)) - centre(along(sofa["box"], side))) <= 50
+        across = "EW" if side in "NS" else "NS"  # the axis from the sofa to the tv unit
+        lo, hi = sorted([along(sofa["box"], across[0]), along(tv["box"], across[0])])
+        assert lo[1] <= along(table["box"], across[0])[0] and along(table["box"], across[0])[1] <= hi[0]
+        seats = [item for item in itertools.chain.from_iterable(pieces.values()) if item["kind"] == "seating"]
+        assert all(layout.gap(seat["box"], table["box"]) <= layout.COFFEE_GAP[1] + 1 for seat in seats)
+    assert any(len(pieces["armchair"]) for _, pieces in living)
+
+
+@pytest.mark.parametrize("name", ["BEDROOM 1", "BEDROOM 2"])
+def test_furnish_centres_each_bed_on_its_wall_between_two_side_tables(name, tmp_path):
+    for outline, pieces in furnished_rooms(tmp_path, name):
+        [bed] = pieces["double bed"]
+        side = bed["against"]
+        assert abs(centre(along(bed["box"], side)) - centre(along(outline, side))) <= 50
+        tables = pieces["side table"]
+        assert len(tables) == 2 and all(table["against"] == side for table in tables)
+        assert all(layout.gap(table["box"], bed["box"]) <= 1 for table in tables)
+        head = {"N": 3, "S": 1, "E": 2, "W": 0}[side]  # the box edge on the wall
+        assert all(abs(table["box"][head] - bed["box"][head]) <= 1 for table in tables)
+        lo, hi = along(bed["box"], side)
+        assert sorted(along(table["box"], side)[1] <= lo + 1 for table in tables) == [False, True]
+        assert all(along(table["box"], side)[0] >= hi - 1 or along(table["box"], side)[1] <= lo + 1 for table in tables)
+
+
 def test_furnish_stops_naming_a_room_with_no_valid_arrangement(tmp_path, capsys):
     two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
     assert read(tmp_path) == 0
@@ -399,7 +469,10 @@ def test_portfolio_has_cover_and_per_variant_plan_rooms_and_schedule(count, tmp_
             for item in room["items"]:
                 height = layout.CATALOGUE["pieces"][item["name"]]["height"]
                 w, d = item["size"]
-                assert f"Floor 1 {room['name']} {item['name']} {w} x {d} x {height} 1" in schedule, item["name"]
+                quantity = sum(other["name"] == item["name"] for other in room["items"])  # side tables come in pairs
+                assert f"Floor 1 {room['name']} {item['name']} {w} x {d} x {height} {quantity}" in schedule, item[
+                    "name"
+                ]
     assert len(doc) == 1 + count * (1 + 1 + 3 + 1)  # cover; per variant: plan, cutaway, 3 room sheets, schedule
 
 
@@ -430,6 +503,31 @@ def test_portfolio_draws_plans_and_room_sheets_at_their_stated_scale(tmp_path):
             assert any(abs(length - span * point) <= 0.002 * span * point for length in drawn), (text[:60], span)
         checked += 1
     assert checked == 2 * (1 + 3)
+
+
+def test_portfolio_writes_each_room_label_inside_its_room(tmp_path):
+    path = furnished(tmp_path, 3)
+    assert portfolio(tmp_path) == 0
+    plan = rooms(tmp_path)
+    width, depth = ((OUTER[2] - OUTER[0]) * INCH, (OUTER[3] - OUTER[1]) * INCH)
+    checked = 0
+    for page in pymupdf.open(path):
+        text = page.get_text()
+        if "furnished plan" not in text:
+            continue
+        point = 72 / 25.4 / int(re.search(r"Scale 1:(\d+)", text)[1])
+        lines = [item for draw in page.get_drawings() for item in draw["items"] if item[0] == "l"]
+        # The outer wall's faces: its left end is plan x 0, its top plan y = depth.
+        left = min(min(a.x, b.x) for _, a, b in lines if abs(abs(b.x - a.x) - width * point) < 1)
+        top = min(min(a.y, b.y) for _, a, b in lines if abs(abs(b.y - a.y) - depth * point) < 1)
+        for name, room in plan.items():
+            [found] = page.search_for(f"{name} {room['written']}")
+            x0, y0, x1, y1 = room["outline"]
+            box = ((found.x0 - left) / point, depth - (found.y1 - top) / point)
+            box += ((found.x1 - left) / point, depth - (found.y0 - top) / point)
+            assert x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1, (text[:40], name)
+        checked += 1
+    assert checked == 3
 
 
 def test_portfolio_leaves_out_the_drawings_existing_furniture(tmp_path):

@@ -345,7 +345,8 @@ def cover(plan: dict, variants: list[dict], project: str) -> Figure:
 
 
 def label_spot(outline, label: str, pieces: list, height: float) -> tuple[float, float]:
-    """The point nearest the room's centre where label, its lines height drawing mm tall, covers no piece."""
+    """The point nearest the room's centre where label, its lines height drawing mm tall, stays inside
+    the room and covers no piece."""
     x0, y0, x1, y1 = outline
     width = max(len(line) for line in label.splitlines()) * 0.62 * height
     depth = len(label.splitlines()) * 1.3 * height
@@ -353,7 +354,13 @@ def label_spot(outline, label: str, pieces: list, height: float) -> tuple[float,
     spots = [(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * j / 8) for i in range(1, 8) for j in range(1, 8)]
     for x, y in sorted(spots, key=lambda spot: math.dist(spot, middle)):
         box = (x - width / 2, y - depth / 2, x + width / 2, y + depth / 2)
-        if not any(box[0] < p[2] and p[0] < box[2] and box[1] < p[3] and p[1] < box[3] for p in pieces):
+        if (
+            x0 <= box[0]
+            and box[2] <= x1
+            and y0 <= box[1]
+            and box[3] <= y1
+            and not any(box[0] < p[2] and p[0] < box[2] and box[1] < p[3] and p[1] < box[3] for p in pieces)
+        ):
             return x, y
     return middle
 

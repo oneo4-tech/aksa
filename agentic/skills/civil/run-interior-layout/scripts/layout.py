@@ -1,8 +1,11 @@
 """Furnish a plan's rooms in checked layout variants, all in millimetres (#66).
 
 furnish(plan, count) furnishes each room whose name matches a kind in references/furniture.yaml:
-its anchor piece against each wall in turn (or turned either way, for a centre piece), then each
-subset of its optional pieces, each put in the first place that keeps the layout check passing.
+its anchor piece against each wall in turn (or turned either way, for a centre piece), then its
+with pieces and each subset of its optional pieces, each put in the first place that keeps the
+layout check passing. A piece's catalogue place sets its places: the bed centred on its wall
+with a side table each side of its head, the tv unit on the wall opposite the sofa and centred
+on it, a coffee table centred in front of the sofa, an armchair at an end of the coffee table.
 The valid arrangements are ordered so each next one stands most apart from those before it (a
 new anchor wall first, then the fullest piece set, then the most pieces not shared), and variant
 k takes each room's k-th; variants come out
@@ -19,10 +22,14 @@ away from that wall. The rules, each violation naming the item and the rule:
 - overlaps furniture: no two pieces overlap;
 - door swing: it stays out of every door's swing (the box around the swing's quarter circle);
 - window sill zone: it stays out of the zone SILL_ZONE mm either side of a window's line;
-- 600 mm beside bed: a bed keeps BESIDE_BED mm free on both long sides, inside the room;
+- 600 mm beside bed: a bed keeps BESIDE_BED mm free on both long sides, inside the room, but for
+  its side tables;
 - 900 mm walkway: a WALKWAY mm wide path, measured on a CELL mm grid (so within CELL mm), leads from the room's
   doors (or, with none drawn, the largest free area) to the front of every piece, or to any side
-  of a free-standing one;
+  of a free-standing one; low tables used from a seat or bed (LOW_TABLES: coffee and side
+  tables) need none of their own, and block it for every piece but seating past a coffee table
+  and a bed past its side tables (USED_FROM);
+- 400-450 mm from seating: a coffee table keeps COFFEE_GAP mm from the nearest seating piece;
 - kitchen work triangle: no piece stands in a kitchen, by the name patterns in
   references/furniture.yaml, so the zone between sink, stove, and fridge stays clear;
 - fixed fixture: it overlaps no fixture (WC, basin, kitchen counter), which stays as drawn.
@@ -49,9 +56,13 @@ KITCHEN = re.compile("|".join(f"(?:{p})" for p in CATALOGUE["kitchen"]), re.IGNO
 BESIDE_BED = 600
 WALKWAY = 900
 SILL_ZONE = 600
+COFFEE_GAP = (400, 450)
+USED_FROM = {"seating": "coffee table", "bed": "side table"}  # a kind reached past the low tables used from it
+LOW_TABLES = set(USED_FROM.values())  # kinds that need no walkway of their own
 CELL = 25  # mm; the walkway grid
 EPS = 1  # mm; pieces touching a wall, each other, or a zone's edge do not overlap it
 SIDES = "NESW"
+OPPOSITE = dict(zip(SIDES, "SWNE"))
 FLOOR_KEYS = ("walls", "windows", "doors", "fixtures")
 
 Box = tuple[float, float, float, float]
@@ -68,6 +79,11 @@ class Violation(NamedTuple):
 def overlaps(a, b) -> bool:
     """Whether two boxes share more than an edge."""
     return a[0] < b[2] - EPS and b[0] < a[2] - EPS and a[1] < b[3] - EPS and b[1] < a[3] - EPS
+
+
+def gap(a, b) -> float:
+    """The clear distance between two boxes."""
+    return float(np.hypot(max(a[0] - b[2], b[0] - a[2], 0), max(a[1] - b[3], b[1] - a[3], 0)))
 
 
 def inside(a, outline) -> bool:
@@ -150,25 +166,32 @@ def walkway(room: dict, items: list[dict]) -> list[Violation]:
     def cells(box) -> np.ndarray:
         return (gx >= box[0]) & (gx <= box[2]) & (gy >= box[1]) & (gy <= box[3])
 
-    blocked = np.zeros(gx.shape, bool)
-    for box in [item["box"] for item in items] + room["fixtures"]:
-        blocked |= cells(box)
-    free = np.pad(~blocked, 1)  # the outline's edge is a wall
-    walkable = (ndimage.distance_transform_edt(free) * CELL >= WALKWAY / 2)[1:-1, 1:-1]
-    parts, count = ndimage.label(walkable)
-    if not count:
-        return [Violation(item["name"], f"{WALKWAY} mm walkway") for item in items]
-    entries = [cells(entrance(door)) for door in room["doors"]]
-    entries = [entry for entry in entries if entry.any()]  # a door elsewhere on the floor is no entry here
-    if entries:
-        entered = set(np.unique(parts[np.logical_or.reduce(entries) & walkable]))
-    else:
-        entered = {np.bincount(parts[walkable]).argmax()}
-    reached = np.isin(parts, list(entered)) & walkable
+    def reached(past: str | None) -> np.ndarray:
+        """The cells a WALKWAY mm path reaches from the doors, every piece in the way but low tables of kind past."""
+        blocked = np.zeros(gx.shape, bool)
+        for box in [item["box"] for item in items if item["kind"] != past] + room["fixtures"]:
+            blocked |= cells(box)
+        free = np.pad(~blocked, 1)  # the outline's edge is a wall
+        walkable = (ndimage.distance_transform_edt(free) * CELL >= WALKWAY / 2)[1:-1, 1:-1]
+        parts, count = ndimage.label(walkable)
+        if not count:
+            return walkable
+        entries = [cells(entrance(door)) for door in room["doors"]]
+        entries = [entry for entry in entries if entry.any()]  # a door elsewhere on the floor is no entry here
+        if entries:
+            entered = set(np.unique(parts[np.logical_or.reduce(entries) & walkable]))
+        else:
+            entered = {np.bincount(parts[walkable]).argmax()}
+        return np.isin(parts, list(entered)) & walkable
+
+    pieces = [item for item in items if item["kind"] not in LOW_TABLES]
+    reach = {past: reached(past) for past in {USED_FROM.get(item["kind"]) for item in pieces}}
     return [
         Violation(item["name"], f"{WALKWAY} mm walkway")
-        for item in items
-        if not any(reached[cells(band)].any() for band in fronts(item["box"], item["against"]))
+        for item in pieces
+        if not any(
+            reach[USED_FROM.get(item["kind"])][cells(band)].any() for band in fronts(item["box"], item["against"])
+        )
     ]
 
 
@@ -187,13 +210,19 @@ def check(room: dict, items: list[dict]) -> list[Violation]:
             found.append(Violation(name, "door swing"))
         if any(overlaps(box, sill_zone(window)) for window in room["windows"]):
             found.append(Violation(name, "window sill zone"))
+        others = [o["box"] for o in items if o is not item and o["kind"] != "side table"]
         if item["kind"] == "bed" and any(
             not inside(band, room["outline"])
-            or any(overlaps(band, other) for other in [o["box"] for o in items if o is not item] + room["fixtures"])
+            or any(overlaps(band, other) for other in others + room["fixtures"])
             or any(crosses(wall, band) for wall in room["walls"])
             for band in bed_sides(box, item["against"])
         ):
             found.append(Violation(name, f"{BESIDE_BED} mm beside bed"))
+        seats = [o["box"] for o in items if o["kind"] == "seating"]
+        if item["kind"] == "coffee table" and not (
+            seats and COFFEE_GAP[0] - EPS <= min(gap(box, seat) for seat in seats) <= COFFEE_GAP[1] + EPS
+        ):
+            found.append(Violation(name, f"{COFFEE_GAP[0]}-{COFFEE_GAP[1]} mm from seating"))
         if KITCHEN.fullmatch(room["name"]):
             found.append(Violation(name, "kitchen work triangle"))
         if any(overlaps(box, fixture) for fixture in room["fixtures"]):
@@ -204,50 +233,104 @@ def check(room: dict, items: list[dict]) -> list[Violation]:
 # Arrangements and variants.
 
 
-def placements(name: str, outline) -> list[tuple[str, dict]]:
-    """Each place for a piece in a room, with its anchor: the wall side it stands against, or the
-    axis a centre piece's width runs along."""
+def local(side: str, outline, u0: float, u1: float, v0: float, v1: float) -> list[float]:
+    """The box spanning u0 to u1 along the wall on side and v0 to v1 out from it."""
+    x0, y0, x1, y1 = outline
+    return {
+        "N": [u0, y1 - v1, u1, y1 - v0],
+        "S": [u0, y0 + v0, u1, y0 + v1],
+        "E": [x1 - v1, u0, x1 - v0, u1],
+        "W": [x0 + v0, u0, x0 + v1, u1],
+    }[side]
+
+
+def span(side: str, outline, box) -> tuple[float, float, float, float]:
+    """A box as local takes it: its span u0, u1 along the wall on side, then v0, v1 out from it."""
+    x0, y0, x1, y1 = outline
+    return {
+        "N": (box[0], box[2], y1 - box[3], y1 - box[1]),
+        "S": (box[0], box[2], box[1] - y0, box[3] - y0),
+        "E": (box[1], box[3], x1 - box[2], x1 - box[0]),
+        "W": (box[1], box[3], box[0] - x0, box[2] - x0),
+    }[side]
+
+
+def placements(name: str, outline, items=()) -> list[tuple[str, list[dict]]]:
+    """Each place for a piece in a room holding items, by its catalogue place, with its anchor: the
+    wall side it stands against, or the axis a centre piece's width runs along. A place is a list
+    of items: a pair for side tables."""
     spec = CATALOGUE["pieces"][name]
     width, depth = spec["size"]
-    x0, y0, x1, y1 = outline
+    place, gap = spec.get("place"), spec.get("gap", 0)
+    of = next((item for item in items if item["name"] == spec.get("of")), None)
 
     def piece(box, against):
         return {"name": name, "kind": spec["kind"], "size": [width, depth], "box": box, "against": against}
 
-    if spec.get("place") == "centre":
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if place == "centre":
+        cx, cy = (outline[0] + outline[2]) / 2, (outline[1] + outline[3]) / 2
         return [
-            (axis, piece([cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2], None))
+            (axis, [piece([cx - w / 2, cy - d / 2, cx + w / 2, cy + d / 2], None)])
             for axis, (w, d) in (("x", (width, depth)), ("y", (depth, width)))
+        ]
+    if of and place == "ends":  # turned to face the piece, its width across the line to it
+        x0, y0, x1, y1 = of["box"]
+        if x1 - x0 >= y1 - y0:
+            cy = (y0 + y1) / 2
+            ends = [
+                [x0 - gap - depth, cy - width / 2, x0 - gap, cy + width / 2],
+                [x1 + gap, cy - width / 2, x1 + gap + depth, cy + width / 2],
+            ]
+        else:
+            cx = (x0 + x1) / 2
+            ends = [
+                [cx - width / 2, y0 - gap - depth, cx + width / 2, y0 - gap],
+                [cx - width / 2, y1 + gap, cx + width / 2, y1 + gap + depth],
+            ]
+        return [(None, [piece(box, None)]) for box in ends]
+    if of and place in ("facing", "front", "head"):
+        side = of["against"]
+        u0, u1, v0, v1 = span(side, outline, of["box"])
+        mid = (u0 + u1) / 2
+        if place == "facing":
+            wall = OPPOSITE[side]
+            return [(wall, [piece(local(wall, outline, mid - width / 2, mid + width / 2, 0, depth), wall)])]
+        if place == "front":
+            box = local(side, outline, mid - width / 2, mid + width / 2, v1 + gap, v1 + gap + depth)
+            return [(None, [piece(box, None)])]
+        return [
+            (
+                side,
+                [
+                    piece(local(side, outline, u0 - width, u0, v0, v0 + depth), side),
+                    piece(local(side, outline, u1, u1 + width, v0, v0 + depth), side),
+                ],
+            )
         ]
     found = []
     for side in SIDES:
-        lo, hi = (x0, x1) if side in "NS" else (y0, y1)
-        starts = [(lo + hi - width) / 2, lo + BESIDE_BED, hi - width - BESIDE_BED, lo, hi - width]
+        lo, hi = (outline[0], outline[2]) if side in "NS" else (outline[1], outline[3])
+        starts = [(lo + hi - width) / 2]
+        if place != "wall centre":
+            starts += [lo + BESIDE_BED, hi - width - BESIDE_BED, lo, hi - width]
         for start in dict.fromkeys(round(s, 1) for s in starts if lo <= s <= hi - width):
-            end = start + width
-            box = {
-                "N": [start, y1 - depth, end, y1],
-                "S": [start, y0, end, y0 + depth],
-                "E": [x1 - depth, start, x1, end],
-                "W": [x0, start, x0 + depth, end],
-            }[side]
-            found.append((side, piece(box, side)))
+            found.append((side, [piece(local(side, outline, start, start + width, 0, depth), side)]))
     return found
 
 
 def arrangements(room: dict, kind: str) -> tuple[list[dict], list[Violation]]:
-    """The room's valid arrangements, one per anchor and piece set; with none, the rules broken by
-    the anchor placement closest to passing."""
+    """The room's valid arrangements, one per anchor and optional piece set, each holding the
+    room's with pieces; with none, the rules broken by the anchor placement closest to passing."""
     spec = CATALOGUE["rooms"][kind]
     optional = spec["optional"]
     subsets = [s for n in range(len(optional), -1, -1) for s in itertools.combinations(optional, n)]
-    anchors = [(anchor, first, check(room, [first])) for anchor, first in placements(spec["anchor"], room["outline"])]
+    anchors = [(anchor, first, check(room, first)) for anchor, first in placements(spec["anchor"], room["outline"])]
     found = []
     for anchor in dict.fromkeys(a for a, _, broken in anchors if not broken):
         starts = [first for a, first, broken in anchors if a == anchor and not broken]
         for subset in subsets:
-            items = next((items for first in starts if (items := add(room, [first], subset))), None)
+            pieces = spec.get("with", []) + list(subset)
+            items = next((items for first in starts if (items := add(room, first, pieces))), None)
             if items:
                 found.append({"anchor": anchor, "items": items})
     closest = min((broken for _, _, broken in anchors), key=len, default=[])
@@ -257,9 +340,9 @@ def arrangements(room: dict, kind: str) -> tuple[list[dict], list[Violation]]:
 def add(room: dict, items: list[dict], pieces) -> list[dict] | None:
     """The items with each piece added in its first place that passes the check, or None."""
     for name in pieces:
-        for _, candidate in placements(name, room["outline"]):
-            if not check(room, items + [candidate]):
-                items = items + [candidate]
+        for _, place in placements(name, room["outline"], items):
+            if not check(room, items + place):
+                items = items + place
                 break
         else:
             return None
