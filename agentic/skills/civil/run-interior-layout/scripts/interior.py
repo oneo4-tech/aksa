@@ -9,28 +9,43 @@ Usage: uv run agentic/skills/civil/run-interior-layout/scripts/interior.py read 
 PROJECT is a workspace .projects/civil/PROJECT/ with input/ (one DWG or DXF, or vector
 PDFs), work/, and portfolio.pdf. All geometry is in millimetres.
 
-read: the drawing into work/plan.json. --sheet picks one sheet of several, --room marks a
-room outline the drawing does not close, --calibrate gives a PDF span its length.
+read: the drawing into work/plan.json (scripts/plan.py). --sheet N picks a sheet of several,
+repeated to read several sheets as floors; --room marks a room outline the drawing does not
+close, in mm plan coordinates; --calibrate gives a PDF span its length.
 furnish: two or three checked layout variants into work/layouts.json.
 mood: prints the AI image count and cost; only --yes, the owner's yes for this run,
 requests them.
 portfolio: the portfolio PDF.
 
-No step is built yet: each exits 1 saying so (#66).
+Reading PDFs, furnish, mood, and portfolio are not built yet: each exits 1 saying so (#66).
 
 Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs
 the owner (what, and the flag that answers it).
 """
 
 import argparse
+import json
+import re
 import sys
+from pathlib import Path
+
+import plan
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
+PROJECT = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description="Furnished interior layout portfolio from a floor plan.")
     steps = top.add_subparsers(dest="step", required=True)
     read = steps.add_parser("read", help="read the drawing into work/plan.json")
-    read.add_argument("--sheet", type=int, help="the sheet to read when the drawing holds several")
+    read.add_argument(
+        "--sheet",
+        type=int,
+        action="append",
+        default=[],
+        help="a sheet to read as a floor when the drawing holds several",
+    )
     read.add_argument("--room", action="append", default=[], metavar="NAME=x0,y0,x1,y1", help="mark a room outline")
     read.add_argument("--calibrate", metavar="a,b=MM", help="the length of a PDF span")
     furnish = steps.add_parser("furnish", help="furnish checked layout variants into work/layouts.json")
@@ -43,11 +58,56 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
-def main(argv: list[str] | None = None) -> int:
+def marks(values: list[str]) -> dict[str, tuple[float, ...]]:
+    """--room NAME=x0,y0,x1,y1 values as outlines by room name. Raises plan.BadInput."""
+    found = {}
+    for value in values:
+        name, _, numbers = value.partition("=")
+        try:
+            box = tuple(float(v) for v in numbers.split(","))
+        except ValueError:
+            box = ()
+        if not name.strip() or len(box) != 4 or not (box[0] < box[2] and box[1] < box[3]):
+            raise plan.BadInput(f"--room {value!r} must be NAME=x0,y0,x1,y1 in mm, with x0 < x1 and y0 < y1")
+        found[name.strip()] = box
+    return found
+
+
+def read(workspace: Path, args: argparse.Namespace) -> str:
+    """Write work/plan.json and return a summary of it."""
+    result = plan.read(workspace, args.sheet, marks(args.room))
+    work = workspace / "work"
+    work.mkdir(exist_ok=True)
+    (work / "plan.json").write_text(json.dumps(result, indent=1) + "\n")
+    rooms = [room for floor in result["floors"] for room in floor["rooms"]]
+    lines = [f"{room['name']}: {room['written'] or 'no written size'}, {room['status']}" for room in rooms]
+    return "\n".join([f"wrote work/plan.json: {len(result['floors'])} floor(s), {len(rooms)} rooms", *lines])
+
+
+def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
     try:
         args = parser().parse_args(argv)
     except SystemExit as error:  # argparse reports bad input on stderr and exits 2; --help exits 0
         return int(error.code or 0)
+    if not PROJECT.fullmatch(args.project):
+        print(
+            f"interior.py: error: project {args.project!r} must be lowercase words joined by hyphens", file=sys.stderr
+        )
+        return 2
+    workspace = root / ".projects" / "civil" / args.project
+    try:
+        if args.step == "read":
+            print(read(workspace, args))
+            return 0
+    except plan.PlanError as error:
+        print(f"{args.step}: {error}", file=sys.stderr)
+        return 1
+    except plan.BadInput as error:
+        print(f"interior.py {args.step}: error: {error}", file=sys.stderr)
+        return 2
+    except plan.NeedsOwner as error:
+        print(f"{args.step}: needs the owner: {error}", file=sys.stderr)
+        return 3
     print(f"{args.step}: not built yet (#66)", file=sys.stderr)
     return 1
 

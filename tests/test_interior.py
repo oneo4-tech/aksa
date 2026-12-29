@@ -1,18 +1,19 @@
 """run-interior-layout's command line, interior.py, the test seam for every step (#66)."""
 
+import json
 import sys
 from pathlib import Path
 
 import ezdxf
 import pytest
-from interior_plans import ROOMS, two_bedroom_dxf
+from interior_plans import DIMENSIONS, DOORS, ROOMS, two_bedroom_dwg, two_bedroom_dxf
 
 # A script serving one skill stays in the skill (components.md), outside the pytest pythonpath.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civil/run-interior-layout/scripts"))
 import interior
 
 
-@pytest.mark.parametrize("step", ["read", "furnish", "mood", "portfolio"])
+@pytest.mark.parametrize("step", ["furnish", "mood", "portfolio"])
 def test_a_step_not_built_yet_fails_clearly(step, capsys):
     assert interior.main([step, "flat"]) == 1
     assert f"{step}: not built yet" in capsys.readouterr().err
@@ -32,3 +33,132 @@ def test_the_two_bedroom_fixture_is_a_clean_millimetre_dxf_with_each_rooms_writt
     assert labels == {f"{name} {room.written}" for name, room in ROOMS.items()}
     layers = {entity.dxf.layer for entity in doc.modelspace()}
     assert {"WALL", "DOOR", "WINDOW", "FIXTURE", "DIM"} <= layers
+
+
+def project(root: Path) -> Path:
+    """The workspace of project flat under root, with an empty input/."""
+    path = root / ".projects/civil/flat"
+    (path / "input").mkdir(parents=True)
+    return path
+
+
+def read(root: Path, *flags: str) -> int:
+    return interior.main(["read", "flat", *flags], root=root)
+
+
+def rooms(root: Path) -> dict:
+    plan = json.loads((root / ".projects/civil/flat/work/plan.json").read_text())
+    return {room["name"]: room for floor in plan["floors"] for room in floor["rooms"]}
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda folder: two_bedroom_dxf(folder / "plan.dxf"), id="dxf"),
+        pytest.param(lambda folder: two_bedroom_dxf(folder / "plan.dxf", units="in", split_labels=True), id="dxf-in"),
+        pytest.param(lambda folder: two_bedroom_dwg(folder / "plan.dwg"), id="dwg", marks=pytest.mark.media),
+    ],
+)
+def test_read_derives_rooms_within_1_percent_of_written_sizes(make, tmp_path):
+    make(project(tmp_path) / "input")
+    assert read(tmp_path) == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    [floor] = plan["floors"]
+    assert plan["units"] == "mm"
+    assert floor["walls"] and floor["windows"] and len(floor["fixtures"]) == 3
+    assert len(floor["doors"]) == len(DOORS)
+    assert [round(d["measured"], 1) for d in floor["dimensions"]] == pytest.approx(DIMENSIONS)
+    derived = {room["name"]: room for room in floor["rooms"]}
+    assert derived.keys() == ROOMS.keys()
+    for name, room in derived.items():
+        x0, y0, x1, y1 = room["outline"]
+        w, d = room["written_mm"]
+        assert abs((x1 - x0) * (y1 - y0) - w * d) / (w * d) <= 0.01, name
+        assert room["outline"] == pytest.approx(ROOMS[name].outline, abs=26), name  # in mm, whatever the units
+        assert room["status"] == "checked"
+
+
+def test_read_stops_and_lists_rooms_it_cannot_close(tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", open_room="BEDROOM 2")
+    assert read(tmp_path) == 3
+    err = capsys.readouterr().err
+    assert "BEDROOM 2" in err and "--room" in err
+    assert not any(name in err for name in ROOMS if name != "BEDROOM 2")
+    assert not (tmp_path / ".projects/civil/flat/work/plan.json").exists()
+
+
+def test_read_takes_the_outline_the_owner_marks(tmp_path):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", open_room="BEDROOM 2")
+    outline = ",".join(f"{v:.0f}" for v in ROOMS["BEDROOM 2"].outline)
+    assert read(tmp_path, "--room", f"BEDROOM 2={outline}") == 0
+    marked = rooms(tmp_path)["BEDROOM 2"]
+    assert marked["status"] == "marked"
+    assert marked["outline"] == pytest.approx(ROOMS["BEDROOM 2"].outline, abs=1)
+
+
+def test_read_stops_on_several_sheets_and_reads_each_one_picked_as_a_floor(tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", sheets=2)
+    assert read(tmp_path) == 3
+    err = capsys.readouterr().err
+    assert "sheet 1" in err and "sheet 2" in err and "--sheet" in err
+    assert read(tmp_path, "--sheet", "2") == 0
+    assert rooms(tmp_path)["LIVING"]["outline"][0] > ROOMS["LIVING"].outline[2]
+    assert read(tmp_path, "--sheet", "1", "--sheet", "2") == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    assert [len(floor["rooms"]) for floor in plan["floors"]] == [len(ROOMS)] * 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--sheet", "3"], ["--room", "BEDROOM 2"], ["--room", "STORE=1,2,3,4"]],
+    ids=["sheet", "room", "unknown-room"],
+)
+def test_read_refuses_a_bad_answer_as_bad_input(argv, tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", sheets=2)
+    assert read(tmp_path, *argv) == 2
+    assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize("files", [[], ["a.dxf", "b.dxf"]], ids=["none", "two"])
+def test_read_fails_clearly_without_exactly_one_drawing(files, tmp_path, capsys):
+    folder = project(tmp_path) / "input"
+    for name in files:
+        two_bedroom_dxf(folder / name)
+    assert read(tmp_path) == 1
+    assert "input/" in capsys.readouterr().err
+
+
+@pytest.mark.media
+@pytest.mark.parametrize("case", ["no-converter", "corrupt"])
+def test_read_fails_clearly_without_libredwg_or_on_unreadable_dwg(case, tmp_path, monkeypatch, capsys):
+    folder = project(tmp_path) / "input"
+    if case == "no-converter":
+        two_bedroom_dwg(folder / "plan.dwg")
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    else:
+        (folder / "plan.dwg").write_bytes(b"AC1032" + bytes(range(256)) * 8)
+    assert read(tmp_path) == 1
+    err = capsys.readouterr().err
+    if case == "no-converter":
+        assert "dwg2dxf" in err and "brew install libredwg" in err
+    else:
+        assert "plan.dwg" in err and "save it as DXF" in err
+
+
+@pytest.mark.parametrize(
+    "rename", [{"WALL": "A-WALL"}, {"WALL": "A-WALL", "WINDOW": "A-GLAZ"}], ids=["walls", "walls-and-windows"]
+)
+def test_read_fails_clearly_when_no_layer_matches_the_walls(rename, tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", rename=rename)
+    assert read(tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "A-WALL" in err and "references/layers.yaml" in err
+
+
+def test_read_marks_a_room_without_a_written_size_unverified(tmp_path):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", unsized=("BEDROOM 1",), title="GROUND FLOOR PLAN")
+    assert read(tmp_path) == 0
+    assert "GROUND FLOOR PLAN" not in rooms(tmp_path)
+    room = rooms(tmp_path)["BEDROOM 1"]
+    assert room["status"] == "unverified" and room["written"] is None
+    assert room["outline"] == pytest.approx(ROOMS["BEDROOM 1"].outline, abs=1)

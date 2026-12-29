@@ -15,9 +15,9 @@ description: Use when the owner asks to furnish a floor plan, make an interior l
 
 ## Procedure
 
-1. **Read:** `I read <project>`. It writes `work/plan.json`: units, floors, walls, doors, windows, fixed fixtures, and rooms with their written sizes and outlines, all in millimetres.
+1. **Read:** `I read <project>`. It writes `work/plan.json`: units, floors, walls, doors, windows, fixed fixtures, dimensions, and rooms with their written sizes and outlines, all in millimetres. A room is checked when the drawing's walls match its written size within 1%; a room labelled by name only, in the layer and text height of the sized labels, gets its nearest-wall outline, marked unverified. Walls, windows, doors, and fixtures are found by the layer-name patterns in `references/layers.yaml`; when `read` finds no rooms or misses a kind, report blocked with the drawing's layer names: a new pattern is a change to this skill, made as a factory run.
 2. **Relay each stop:** exit 3 lists what needs the owner and the flag that answers it. Show it to the owner, then rerun `read` with the answer:
-   - a drawing with several sheets: `--sheet N`;
+   - a drawing with several sheets: `--sheet N`, repeated to read several sheets as floors;
    - rooms whose outline could not be closed: `--room NAME=x0,y0,x1,y1`, from the owner's marking;
    - a PDF whose dimension labels cannot be read, or whose second labelled dimension disagrees by more than 3%: `--calibrate a,b=MM`, a span and its length from the owner.
    Never guess an outline or a scale for the owner.

@@ -1,12 +1,16 @@
 """Synthetic floor plans for run-interior-layout's tests, built here so nothing licensed is committed (#66).
 
-two_bedroom_dxf writes a two-bedroom unit in millimetres, laid out in inches like an Indian
-residential drawing: 9-inch walls drawn as their two faces on layer WALL, broken at each
-door and window opening; doors (leaf and swing) on DOOR; windows on WINDOW; a WC, basin,
-and kitchen counter on FIXTURE; two linear dimensions on DIM; and each room's label with
-its written clear size, such as BEDROOM 1 12'0"X11'0", on TEXT.
+two_bedroom_dxf writes a two-bedroom unit laid out in inches like an Indian residential
+drawing, in millimetres by default: 9-inch walls drawn as their two faces on layer WALL,
+broken at each door and window opening; doors (leaf and swing) on DOOR; windows on WINDOW;
+a WC block, basin, and kitchen counter on FIXTURE; two linear dimensions on DIM; and each
+room's label with its written clear size, such as BEDROOM 1 12'0"X11'0", on TEXT.
+Options draw it in inches, put each room's name above its size as two texts, leave one
+room's wall out, or repeat the plan as several sheets side by side.
+two_bedroom_dwg converts it with LibreDWG's dxf2dwg (media tests only).
 """
 
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +18,7 @@ import ezdxf
 
 INCH = 25.4  # mm
 OUTER = (0, 0, 372, 303)  # inches; walls are 9 inches thick
+SHEET_GAP = 1200  # inches between repeated sheets
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,7 @@ ROOMS = {
 DOORS = [(100, 153, 136, 162), (210, 153, 246, 162), (315, 153, 345, 162), (189, 60, 198, 96), (40, 0, 76, 9)]
 WINDOWS = [(0, 200, 9, 248), (200, 294, 248, 303), (0, 50, 9, 98), (363, 60, 372, 108), (320, 294, 344, 303)]
 FIXTURES = [(306, 260, 326, 290), (340, 270, 360, 290), (210, 9, 363, 33)]  # WC, basin, kitchen counter
+DIMENSIONS = [(ROOMS[name].box[2] - ROOMS[name].box[0]) * INCH for name in ("BEDROOM 1", "LIVING")]  # mm, as drawn
 
 
 def faces(box) -> list[tuple[float, float, float, float]]:
@@ -58,64 +64,99 @@ def cut(line, opening) -> list[tuple[float, float, float, float]]:
     return [(s, across, e, across) if horizontal else (across, s, across, e) for s, e in parts if e > s]
 
 
-def two_bedroom_dxf(path: Path) -> Path:
-    doc = ezdxf.new(units=ezdxf.units.MM, setup=True)
+def two_bedroom_dxf(
+    path: Path,
+    *,
+    units: str = "mm",
+    split_labels: bool = False,
+    open_room: str | None = None,
+    sheets: int = 1,
+    unsized: tuple[str, ...] = (),
+    rename: dict[str, str] | None = None,
+    title: str | None = None,
+) -> Path:
+    """Write the plan; units 'mm' or 'in'; open_room leaves that room's right wall face out; unsized
+    rooms are labelled by name only; rename moves the entities of a layer to another layer name; title is a name-only label below the plan."""
+    doc = ezdxf.new(units=ezdxf.units.MM if units == "mm" else ezdxf.units.IN, setup=True)
     msp = doc.modelspace()
     for layer in ("WALL", "DOOR", "WINDOW", "FIXTURE", "DIM", "TEXT"):
         doc.layers.add(layer)
+    scale = INCH if units == "mm" else 1
+    wc = doc.blocks.new("WC")  # drawn on layer 0, so it takes the FIXTURE layer of its insert
+    wc.add_lwpolyline([(0, 0), (20 * scale, 0), (20 * scale, 30 * scale), (0, 30 * scale)], close=True)
+    for sheet in range(sheets):
+        draw(msp, scale, sheet * (OUTER[2] + SHEET_GAP), split_labels, open_room, unsized)
+    if title:
+        msp.add_text(title, height=150 * scale / INCH, dxfattribs={"layer": "TEXT", "insert": (0, -60 * scale)})
+    for entity in msp:
+        entity.dxf.layer = (rename or {}).get(entity.dxf.layer, entity.dxf.layer)
+    doc.saveas(path)
+    return path
 
-    def mm(*values):
-        return [v * INCH for v in values]
 
-    walls = [face for box in [OUTER, *(room.box for room in ROOMS.values())] for face in faces(box)]
+def draw(msp, scale: float, dx: float, split_labels: bool, open_room: str | None, unsized: tuple[str, ...]) -> None:
+    """One copy of the plan, dx inches to the right."""
+
+    def at(*values):
+        return [(v + dx if i % 2 == 0 else v) * scale for i, v in enumerate(values)]
+
+    walls = faces(OUTER)
+    for name, room in ROOMS.items():
+        walls += [face for side, face in enumerate(faces(room.box)) if not (name == open_room and side == 1)]
     for opening in DOORS + WINDOWS:
         walls = [part for line in walls for part in cut(line, opening)]
     for x0, y0, x1, y1 in walls:
-        msp.add_line(mm(x0, y0), mm(x1, y1), dxfattribs={"layer": "WALL"})
+        msp.add_line(at(x0, y0), at(x1, y1), dxfattribs={"layer": "WALL"})
     for x0, y0, x1, y1 in DOORS:
         # The leaf stands open into the room above, or to the right, of its wall; the swing joins its ends.
         if y1 - y0 == 9:
             hinge, leaf, tip = (x0, y1), x1 - x0, (x0, y1 + x1 - x0)
         else:
             hinge, leaf, tip = (x1, y0), y1 - y0, (x1 + y1 - y0, y0)
-        msp.add_line(mm(*hinge), mm(*tip), dxfattribs={"layer": "DOOR"})
-        msp.add_arc(mm(*hinge), leaf * INCH, 0, 90, dxfattribs={"layer": "DOOR"})
+        msp.add_line(at(*hinge), at(*tip), dxfattribs={"layer": "DOOR"})
+        msp.add_arc(at(*hinge), leaf * scale, 0, 90, dxfattribs={"layer": "DOOR"})
     for x0, y0, x1, y1 in WINDOWS:
         for share in (1 / 3, 2 / 3):
             if y1 - y0 == 9:
-                msp.add_line(mm(x0, y0 + 9 * share), mm(x1, y0 + 9 * share), dxfattribs={"layer": "WINDOW"})
+                msp.add_line(at(x0, y0 + 9 * share), at(x1, y0 + 9 * share), dxfattribs={"layer": "WINDOW"})
             else:
-                msp.add_line(mm(x0 + 9 * share, y0), mm(x0 + 9 * share, y1), dxfattribs={"layer": "WINDOW"})
-    for box in FIXTURES:
+                msp.add_line(at(x0 + 9 * share, y0), at(x0 + 9 * share, y1), dxfattribs={"layer": "WINDOW"})
+    msp.add_blockref("WC", at(*FIXTURES[0][:2]), dxfattribs={"layer": "FIXTURE"})
+    for box in FIXTURES[1:]:
         msp.add_lwpolyline(
-            [mm(x, y) for x, y in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))],
+            [at(x, y) for x, y in ((box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3]))],
             close=True,
             dxfattribs={"layer": "FIXTURE"},
         )
+    height = 150 / INCH * scale
     for name, room in ROOMS.items():
         x0, y0, x1, y1 = room.box
-        msp.add_text(f"{name} {room.written}", height=150, dxfattribs={"layer": "TEXT"}).set_placement(
-            mm((x0 + x1) / 2, (y0 + y1) / 2), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER
-        )
-    # Outside the building, so no dimension line crosses a room.
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if name in unsized:
+            lines = [(name, cy)]
+        elif split_labels:
+            lines = [(name, cy + 5), (room.written, cy - 5)]
+        else:
+            lines = [(f"{name} {room.written}", cy)]
+        for text, y in lines:
+            # Left aligned about the room's middle, as CAD offices write labels; LibreDWG's dxf2dwg
+            # loses a centred text's alignment point.
+            msp.add_text(text, height=height, dxfattribs={"layer": "TEXT", "insert": at(cx - len(text) * 1.75, y - 3)})
+    # Horizontal, outside the building, so no dimension line crosses a room; LibreDWG's dxf2dwg
+    # drops a dimension's rotation, so the DWG fixture keeps none.
     bedroom, living = ROOMS["BEDROOM 1"].box, ROOMS["LIVING"].box
-    size = {"dimtxt": 150, "dimasz": 100, "dimexe": 50, "dimexo": 50, "dimlfac": 1, "dimdec": 0}
-    across = msp.add_linear_dim(
-        mm(0, OUTER[3] + 30),
-        mm(bedroom[0], bedroom[3]),
-        mm(bedroom[2], bedroom[3]),
-        override=size,
-        dxfattribs={"layer": "DIM"},
-    )
-    up = msp.add_linear_dim(
-        mm(-30, 0),
-        mm(living[0], living[1]),
-        mm(living[0], living[3]),
-        angle=90,
-        override=size,
-        dxfattribs={"layer": "DIM"},
-    )
-    for dimension in (across, up):
-        dimension.render()
-    doc.saveas(path)
+    size = {
+        key: value / INCH * scale for key, value in {"dimtxt": 150, "dimasz": 100, "dimexe": 50, "dimexo": 50}.items()
+    }
+    for y, x0, x1 in ((OUTER[3] + 30, bedroom[0], bedroom[2]), (-30, living[0], living[2])):
+        msp.add_linear_dim(
+            at(x0, y), at(x0, y + 1), at(x1, y + 1), override=size | {"dimdec": 0}, dxfattribs={"layer": "DIM"}
+        ).render()
+
+
+def two_bedroom_dwg(path: Path) -> Path:
+    """The plan as a DWG, through a DXF written beside it and removed."""
+    source = two_bedroom_dxf(path.with_suffix(".source.dxf"))
+    subprocess.run(["dxf2dwg", "-y", "-o", str(path), str(source)], check=True, capture_output=True)
+    source.unlink()
     return path
