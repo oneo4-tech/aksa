@@ -22,7 +22,7 @@ Deterministic operations in `agentic/scripts/`. All have tests in `tests/`.
 | `assemble.py` (skill `render-video`) | Assemble the clips, narration, and music bed into the final video with two-pass loudness and captions from the script | `CHANNEL N` |
 | `thumbnail.py` (skill `design-thumbnail`) | Compose a video's thumbnail, or up to 3 candidates and their contact sheet, from a layout template with the exact challenge text, around cached, text-free Gemini art or none | `CHANNEL N --text [--text ...] [--subject] [--layout] [--code --mark --marker --chip] [--candidates] [--new-art]`, or `--pick K` |
 | `branding.py` (skill `brand-channel`) | Generate the channel's avatar, banner, watermark, and wordmarks from the logo spec geometry and palette, as SVG and PNG | `CHANNEL` |
-| `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, held to the channel style profile | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]` |
+| `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, approve its lyrics, and render it with Lyria 4 | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]`, `lyrics CHANNEL N [--approve]`, `render CHANNEL N` |
 | `check_pr_review.py` | CI gate: verify `review-component` in PR body | — |
 | `new_worktree.py` | Create git worktree with links + vendor folders | `<branch>` |
 
@@ -279,12 +279,20 @@ Exit codes: 0 written, 1 file error, 2 bad input (invalid channel, missing or in
 
 `brief` loads a music channel (`youtube_channel.py`, kind `music`) and holds each choice to its `channel.yaml` `style`: `--bpm` inside `style.bpm` (ends included), `--key` in `style.keys`, `--mood` in `style.moods`, `--arc` in `style.arcs`, `--lead` in `style.leads`; `--vocal` marks a vocal track (instrumental without it). Writes `videos/<n>/brief.yaml` with `choices` (`bpm`, `key`, `mood`, `arc`, `lead`, `vocal`), `traits` (`style.traits`), `arrangement` (each `{section, bars, start}`, start in seconds: intro 16, build 16, breakdown 32, build 16, drop 32, outro 16, 128 bars), `bars`, and `seconds` (bars x 4 x 60 / bpm, about 4 minutes at 120 to 124 BPM). Refuses, naming each problem, a choice outside the style and an arrangement whose length is outside `style.minutes`. Writing again replaces the brief.
 
+`lyrics` reads a vocal track's original lyrics from `videos/<n>/lyrics.md` (apart from the brief, so a new brief keeps them); `--approve` records the owner's approval as the file's sha256 in `videos/<n>/lyrics.json`, and any later change to the file clears it. Prints whether the lyrics as they stand are approved.
+
+`render` sends one Lyria 4 request (Gemini Interactions API, `POST v1beta/interactions`, `Api-Revision: 2026-05-20`, `model: lyria-4`, `response_format: {type: audio, mime_type: audio/wav}`, `input` the prompt) built only from the brief: choices, `traits`, and the arrangement as `[m:ss - m:ss] section (bars)` lines, then `Instrumental only, no vocals.` or, for a vocal brief, an original-voice line and the approved lyrics. Refused before any request: a `blocked_names` entry in `brief.yaml` or `lyrics.md` (whole words, any case, with or without diacritics, so `Bohmer` matches `Böhmer`), or a vocal brief without currently approved lyrics; a missing `GEMINI_API_KEY` also stops before any request. Writes the returned WAV byte for byte (C2PA kept) to `videos/<n>/versions/v<k>.wav`, `k` the next number, unless its length from the WAV header is outside `style.minutes`, when no version is kept. Each billed request appends `{version, kind, model, cost_usd: 0.10, time}` (plus `refused` for a refused length) to `videos/<n>/render.json`. HTTP 429 or a Lyria block (`prohibited_content`, `recitation`, `safety`, `blocklist`, `content_blocked`) exits blocked naming the command to rerun; earlier versions stay untouched.
+
 ```bash
 # Prints JSON (brief, bars, seconds)
 uv run agentic/skills/content/compose-track/scripts/track.py brief musiclab 120 --bpm 122 --key "A minor" --mood euphoric --arc "slow burn" --lead arpeggio
+# Prints JSON (lyrics, approved)
+uv run agentic/skills/content/compose-track/scripts/track.py lyrics musiclab 120 --approve
+# Prints JSON (version, kind, model, cost_usd, time, file, seconds); USD 0.10 a request
+uv run --env-file .env agentic/skills/content/compose-track/scripts/track.py render musiclab 120
 ```
 
-Exit codes: 0 written, 1 file error, 2 bad input (invalid or non-music channel, no `videos/<n>/` from `content_issue.py new`, a choice outside the style, an arrangement outside `style.minutes`).
+Exit codes: 0 written, 1 a Gemini or file error or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/` from `content_issue.py new`, a choice outside the style, an arrangement outside `style.minutes`, a missing brief or lyrics file), 3 refused (a blocked name, unapproved lyrics, audio outside `style.minutes`), 4 blocked (HTTP 429 or a Lyria content block).
 
 ---
 
