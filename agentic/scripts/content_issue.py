@@ -27,7 +27,8 @@ Usage: uv run agentic/scripts/content_issue.py COMMAND [ARGS]
   hours N --stage STAGE --hours H [--date YYYY-MM-DD]
                       log the owner's hours on a stage (a dated "YouTube: hours" comment)
                       and rebuild the body's Hours table, one running total per stage;
-                      a failed table edit is retried once
+                      refused for a stage outside the video's own type path (a track has
+                      no research, script, or demo); a failed table edit is retried once
   tracker N --issue M | --declined
                       record the video's feedback tracker, factory issue M collecting the
                       owner's review feedback, or the owner's no, in the body's Feedback
@@ -52,9 +53,10 @@ A track skips research, script, and demo; its gates are 1 the brief (idea),
 section is written only by this script, like the Feedback tracker section.
 
 Exit codes: 0 done, 1 GitHub, config, or file error, 2 bad input or an invalid
-channel, 3 refused (a move the stages or gates do not allow, a repair of a video
-with one stage label, gate 2 with a claim not found, a Short's link to anything
-but a long-form video of its channel, or a tracker that is not a factory issue).
+channel, 3 refused (a move the stages or gates do not allow, hours on a stage
+outside the video's type path, a repair of a video with one stage label, gate 2
+with a claim not found, a Short's link to anything but a long-form video of its
+channel, or a tracker that is not a factory issue).
 """
 
 import argparse
@@ -447,7 +449,10 @@ def cmd_hours(gh: GitHub, config: Config, args: argparse.Namespace, root: Path) 
     if args.stage not in config.stages:
         raise BadInput(f"unknown stage {args.stage!r}; the stages are {', '.join(config.stages)}")
     issue = gh.issue(args.number)
-    require_video(issue)
+    _, kind, _ = require_video(issue)
+    path = config.path(kind)
+    if args.stage not in path.stages:
+        raise Refused(f"a {kind} has no {args.stage} stage; its stages are {', '.join(path.stages)}")
     entry = f"YouTube: hours `{args.stage}` +{number(hours)} on {day}."
     gh.comment(args.number, entry)
     # Same "## " split as the style guide; the Brief is quoted, so its own headings never split it.

@@ -569,6 +569,26 @@ def test_hours_rejects_an_unknown_stage_bad_hours_or_a_bad_date(gh, tmp_path, ar
     assert gh.issues[5]["comments"] == []
 
 
+@pytest.mark.parametrize("stage", ["research", "script", "demo"])
+def test_hours_refuses_a_stage_outside_the_issues_own_type_path(gh, tmp_path, capsys, stage):
+    video(gh, 5, kind="track")
+    assert run(gh, tmp_path, "hours", "5", "--stage", stage, "--hours", "1", "--date", "2026-10-26") == 3
+    assert f"a track has no {stage} stage" in capsys.readouterr().err
+    assert gh.issues[5]["body"] == "## Brief\n\n> An idea.\n"
+    assert gh.issues[5]["comments"] == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "stage"),
+    [("track", s) for s in ("idea", "recording", "editing", "packaging", "review", "ready")]
+    + [("long-form", "demo"), ("short", "research")],
+)
+def test_hours_accepts_every_stage_of_the_issues_own_type_path(gh, tmp_path, kind, stage):
+    video(gh, 5, kind=kind)
+    assert run(gh, tmp_path, "hours", "5", "--stage", stage, "--hours", "1", "--date", "2026-10-26") == 0
+    assert gh.issues[5]["comments"] == [f"YouTube: hours `{stage}` +1 on 2026-10-26."]
+
+
 def test_hours_retries_a_failed_hours_table_edit_once(gh, tmp_path):
     video(gh, 5)
     gh.body_failures = 1
