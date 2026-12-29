@@ -12,6 +12,7 @@ description: Use at a video's packaging stage, from youtube-producer, when the o
 - Written below: `C` for `uv run agentic/scripts/content_issue.py`, `P` for `uv run agentic/skills/content/package-video/scripts/package.py`, and `W` for the workspace `.projects/content/yt-<channel>/`.
 - The channel workspace, checked with `uv run agentic/scripts/youtube_channel.py check <channel>`; exit 2: show its message and stop. Read the style guide sections `Metadata` (title, description, tags, hashtags, and disclosure rules) and `Writing rules`, and for a Short `Shorts`, and in `channel.yaml` the `title_max` and `banned_phrases` that `P` applies.
 - The video's outputs in `W/videos/<n>/`: `script.json` (`write-video-script`), `render/scenes.json` (`render-video`), `demo.json` with its `link` (`build-video-demo`), and `citations.json`, every claim verified (`research-video`). Missing: stop and route the video back to the stage that writes it.
+- The idea card's `title_options` in `W/videos/<n>/idea-card.json`, when `scan-video-ideas` wrote one.
 - For a Short, its long-form: `C status <n> --channel <channel>` gives `long_form`; `P` needs that video's `W/videos/<long_form>/packaging.json` with its `video_url`, so the long-form is packaged and published first.
 
 ## Procedure
