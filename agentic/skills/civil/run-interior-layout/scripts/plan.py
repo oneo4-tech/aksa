@@ -5,7 +5,9 @@ in references/layers.yaml, leaving out blocks named as furniture there. Each roo
 as BEDROOM 1 12'0"X11'0" or the name above the size: parallel rays from the label collect
 the wall candidates on each side, and the written size picks the opposite-wall pair, so a
 bay window or an opening does not leak the outline. A room is checked when its sides and
-area are within 1% of the written size; otherwise the read stops for the owner.
+area are within 1% of the written size. A room it cannot close stops the read for the owner when
+its name matches a furnishable kind in references/furniture.yaml; any other is kept as a note on
+its floor, with its closest outline, and the read goes on.
 
 A DWG is converted to work/drawing.dxf with LibreDWG's dwg2dxf first.
 
@@ -31,6 +33,7 @@ import yaml
 from ezdxf import bbox, recover
 
 LAYERS = Path(__file__).resolve().parents[1] / "references" / "layers.yaml"
+FURNITURE = Path(__file__).resolve().parents[1] / "references" / "furniture.yaml"
 UNITS = {1: 25.4, 2: 304.8, 4: 1.0, 5: 10.0, 6: 1000.0}  # $INSUNITS code: mm per drawing unit
 TOLERANCE = 0.01  # a derived room's sides and area against its written size
 RAYS = 9  # parallel rays per side, spread over the middle 70% of the room's shorter side
@@ -215,17 +218,37 @@ def rooms(drawing: Drawing, marks: dict[tuple, Box]) -> tuple[list[dict], list]:
     return found, open_rooms
 
 
+def furnishable(name: str) -> bool:
+    """Whether the room name fullmatches, ignoring case, a furnishable kind's pattern in references/furniture.yaml."""
+    kinds = yaml.safe_load(FURNITURE.read_text())["rooms"].values()
+    return any(re.fullmatch(pattern, name, re.IGNORECASE) for kind in kinds for pattern in kind["names"])
+
+
+def closest(result) -> str:
+    """What fit found for a room it cannot close."""
+    if result is None:
+        return "no wall found on at least one side"
+    (x0, y0, x1, y1), error = result
+    return f"closest walls {x1 - x0:.0f} x {y1 - y0:.0f} mm at {x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f}, {error:.1%} off"
+
+
+def note(room: dict, at: tuple[float, float], result) -> dict:
+    """An unfurnished room it cannot close, as its floor's note: its label point and closest outline, if any."""
+    outline, error = result if result else (None, None)
+    return room | {
+        "label_at": [round(v, 1) for v in at],
+        "closest": [round(v, 1) for v in outline] if outline else None,
+        "error_percent": round(error * 100, 2) if result else None,
+    }
+
+
 def not_closed(open_rooms) -> str:
-    lines = ["could not close these rooms from the drawing's walls within 1% of their written sizes:"]
+    lines = ["could not close these furnishable rooms from the drawing's walls within 1% of their written sizes:"]
     for room, (x, y), result in open_rooms:
         w, d = room["written_mm"]
-        if result is None:
-            seen = "no wall found on at least one side"
-        else:
-            (x0, y0, x1, y1), error = result
-            seen = f"closest walls {x1 - x0:.0f} x {y1 - y0:.0f} mm at {x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f}, {error:.1%} off"
         lines.append(
-            f"  {room['name']} (written {room['written']}, {w:.0f} x {d:.0f} mm, label at {x:.0f},{y:.0f}): {seen}"
+            f"  {room['name']} (written {room['written']}, {w:.0f} x {d:.0f} mm, label at {x:.0f},{y:.0f}): "
+            + closest(result)
         )
     lines.append(
         "Ask the owner to confirm or mark each one, then rerun with --room 'NAME=x0,y0,x1,y1' (mm, plan coordinates)."
@@ -335,12 +358,13 @@ def marked(sheets: list[Drawing], marks: list[Mark]) -> dict[tuple, Box]:
 
 
 def checked_floors(sheets: list[tuple[dict, Drawing]], marks: list[Mark]) -> list[dict]:
-    """A floor per sheet, each starting from its given keys. Raises NeedsOwner listing every room not closed."""
+    """A floor per sheet, each starting from its given keys, with the unfurnished rooms not closed as its notes.
+    Raises NeedsOwner listing every furnishable room not closed."""
     found, open_rooms = [], []
     by_label = marked([sheet for _, sheet in sheets], marks)
     for keys, sheet in sheets:
         checked, failed = rooms(sheet, by_label)
-        open_rooms += failed
+        open_rooms += [room for room in failed if furnishable(room[0]["name"])]
         found.append(
             keys
             | {
@@ -350,6 +374,7 @@ def checked_floors(sheets: list[tuple[dict, Drawing]], marks: list[Mark]) -> lis
                 "doors": sheet.doors,
                 "fixtures": [[round(v, 1) for v in box] for box in sheet.fixtures],
                 "dimensions": sheet.dimensions,
+                "notes": [note(*room) for room in failed if not furnishable(room[0]["name"])],
             }
         )
     if open_rooms:

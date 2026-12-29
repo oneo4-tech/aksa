@@ -9,7 +9,8 @@ Usage: uv run agentic/skills/civil/run-interior-layout/scripts/interior.py read 
 PROJECT is a workspace .projects/civil/PROJECT/ with input/ (one DWG or DXF, or vector
 PDFs), work/, and portfolio.pdf. All geometry is in millimetres.
 
-read: the drawing into work/plan.json (scripts/plan.py). --sheet N picks a sheet of several,
+read: the drawing into work/plan.json (scripts/plan.py); a room it cannot close stops for the owner when
+references/furniture.yaml furnishes it, else is kept as a note on its floor. --sheet N picks a sheet of several,
 repeated to read several sheets as floors; --room marks a room outline the drawing does not
 close, in mm plan coordinates, for the room of that name whose label is nearest it, repeated per room; --calibrate a,b=MM scales PDF plans: a horizontal span from x=a to
 x=b on the page, in PDF points from its left edge, is MM long. Each PDF page is a floor, its
@@ -106,6 +107,13 @@ def read(workspace: Path, args: argparse.Namespace) -> str:
     (work / "plan.json").write_text(json.dumps(result, indent=1) + "\n")
     rooms = [room for floor in result["floors"] for room in floor["rooms"]]
     lines = [f"{room['name']}: {room['written'] or 'no written size'}, {room['status']}" for room in rooms]
+    lines += [
+        f"{note['name']}: {note['written']}, outline not closed ("
+        + plan.closest((note["closest"], note["error_percent"] / 100) if note["closest"] else None)
+        + "); a note, not furnished"
+        for floor in result["floors"]
+        for note in floor["notes"]
+    ]
     scales = [
         f"{floor['source']} page {floor['page']}: scaled from {floor['scale']['from']}"
         for floor in result["floors"]

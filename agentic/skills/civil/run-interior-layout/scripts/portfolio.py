@@ -423,6 +423,18 @@ def plan_page(floor: dict, number: int, variant: dict, rooms: list[dict], projec
             zorder=7,
             bbox={"fc": "white", "ec": "none", "alpha": 0.75, "pad": 1},
         )
+    for note in floor.get("notes", []):  # a room read could not close: its label only, no outline
+        label = f"{note['name']} {note['written']}\noutline not closed"
+        ax.text(
+            *note["label_at"],
+            label,
+            ha="center",
+            va="center",
+            fontsize=LABEL_SIZES[-1],
+            color=MUTED,
+            zorder=7,
+            bbox={"fc": "white", "ec": "none", "alpha": 0.75, "pad": 1},
+        )
     x0, y0, x1, y1 = view
     dimension(ax, (x0, y0), (x1, y0), -7 * scale, f"{x1 - x0:.0f} mm ({ft_in(x1 - x0)})", scale)
     dimension(ax, (x0, y0), (x0, y1), -7 * scale, f"{y1 - y0:.0f} mm ({ft_in(y1 - y0)})", scale)

@@ -95,13 +95,25 @@ def test_read_derives_rooms_within_1_percent_of_written_sizes(make, tmp_path):
         assert room["status"] == "checked"
 
 
-def test_read_stops_and_lists_rooms_it_cannot_close(tmp_path, capsys):
-    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", open_room="BEDROOM 2")
-    assert read(tmp_path) == 3
-    err = capsys.readouterr().err
-    assert "BEDROOM 2" in err and "--room" in err
-    assert not any(name in err for name in ROOMS if name != "BEDROOM 2")
-    assert not (tmp_path / ".projects/civil/flat/work/plan.json").exists()
+@pytest.mark.parametrize("open_room", ["BEDROOM 2", "KITCHEN"], ids=["furnishable-stops", "unfurnished-note"])
+def test_read_stops_only_for_furnishable_rooms_it_cannot_close(open_room, tmp_path, capsys):
+    """AC6 as amended: a furnishable room it cannot close stops read; any other is a note and read goes on."""
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", open_room=open_room)
+    code = read(tmp_path)
+    out, err = capsys.readouterr()
+    if open_room == "BEDROOM 2":
+        assert code == 3
+        assert "BEDROOM 2" in err and "--room" in err
+        assert not any(name in err for name in ROOMS if name != "BEDROOM 2")
+        assert not (tmp_path / ".projects/civil/flat/work/plan.json").exists()
+    else:
+        assert code == 0
+        plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+        [floor] = plan["floors"]
+        assert [note["name"] for note in floor["notes"]] == ["KITCHEN"]
+        assert floor["notes"][0]["written"] == ROOMS["KITCHEN"].written
+        assert {room["name"] for room in floor["rooms"]} == ROOMS.keys() - {"KITCHEN"}
+        assert re.search(r"KITCHEN: .*not closed.*note", out)
 
 
 def test_read_takes_the_outline_the_owner_marks(tmp_path):
@@ -582,6 +594,16 @@ def test_portfolio_writes_each_room_label_inside_its_room(tmp_path):
             assert x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1, (text[:40], name)
         checked += 1
     assert checked == 3
+
+
+def test_portfolio_labels_a_room_left_as_a_note_on_each_plan_without_an_outline(tmp_path):
+    """An unfurnished room read could not close (AC6) is furnished nowhere and named on the plans by its label only."""
+    path = furnished(tmp_path, open_room="KITCHEN")
+    assert portfolio(tmp_path) == 0
+    plans = [" ".join(text_rows(page)) for page in pymupdf.open(path) if "furnished plan" in page.get_text()]
+    assert len(plans) == 2
+    assert all(f"KITCHEN {ROOMS['KITCHEN'].written} outline not closed" in text for text in plans)
+    assert not any("room sheet, KITCHEN" in page.get_text() for page in pymupdf.open(path))
 
 
 def test_portfolio_fits_each_room_label_in_a_narrow_room_at_1_to_100(tmp_path):
