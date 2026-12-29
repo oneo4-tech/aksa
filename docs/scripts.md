@@ -23,7 +23,7 @@ Deterministic operations in `agentic/scripts/`. All have tests in `tests/`.
 | `thumbnail.py` (skill `design-thumbnail`) | Compose a video's thumbnail, or up to 3 candidates and their contact sheet, from a layout template with the exact challenge text, around cached, text-free Gemini art or none | `CHANNEL N --text [--text ...] [--subject] [--layout] [--code --mark --marker --chip] [--candidates] [--new-art]`, or `--pick K` |
 | `branding.py` (skill `brand-channel`) | Generate the channel's avatar, banner, watermark, and wordmarks from the logo spec geometry and palette, as SVG and PNG | `CHANNEL` |
 | `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, approve its lyrics, render it with Lyria 4, and refine a version with Lyria 4 edits | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]`, `lyrics CHANNEL N [--approve]`, `render CHANNEL N`, `edit CHANNEL N --from v<k> --kind section\|stem\|extend --note TEXT` |
-| `visual.py` (skill `make-track-video`) | Generate a music channel track's 1920x1080 background art with Gemini on the owner's yes, cached by prompt; render the track's audio-reactive video | `art CHANNEL N [--approve]`, `video CHANNEL N --version V<K> --title TITLE` |
+| `visual.py` (skill `make-track-video`) | Generate a music channel track's 1920x1080 background art with Gemini on the owner's yes, cached by prompt; render the track's audio-reactive video; write its upload hand-over | `art CHANNEL N [--approve]`, `video CHANNEL N --version V<K> --title TITLE`, `handover CHANNEL N` |
 | `check_pr_review.py` | CI gate: verify `review-component` in PR body | — |
 | `new_worktree.py` | Create git worktree with links + vendor folders | `<branch>` |
 
@@ -315,7 +315,14 @@ uv run --env-file .env agentic/skills/content/make-track-video/scripts/visual.py
 uv run agentic/skills/content/make-track-video/scripts/visual.py video musiclab 120 --version v2 --title "Night Drive"
 ```
 
-Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief, no such version or background, an empty title), 3 refused (a blocked name, a new image without `--approve`, a title too long or naming a banned phrase), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media tests (`tests/test_visual_media.py`, marker `media`) run the real ffmpeg on a 1376x768 image and check 1920x1080, and render a 3-second fixture track in Chrome and check a 1920x1080 MP4 of its length with audio whose loud frame differs from a silent one.
+`handover` is local, makes no request, and uploads nothing. It reads the title and version from `videos/<n>/render/video.json`, written by `video`, so the title is never asked again, and the brief's `choices` and `traits`, and writes `videos/<n>/handover.md` for the owner: the video path `render/final.mp4`; the master WAV `versions/<version>.wav` to keep, as it carries the C2PA metadata and the MP4 does not; the title; a description (the title, a line with the BPM, key, and mood, the style traits, and "This music was generated with AI (Google Lyria 4).", with no artist names); and the YouTube Studio steps: upload the MP4, set Altered or synthetic content (AI use) to Yes, do not monetize, keep the master WAV. Refused: a title now over `title_max` or naming a blocked name or banned phrase, or a `blocked_names` entry or banned phrase anywhere in the hand-over. No rendered video (`render/final.mp4` or `render/video.json`) is bad input naming `visual.py video`; so is a missing master WAV.
+
+```bash
+# Prints JSON (file, video, master, version, title)
+uv run agentic/skills/content/make-track-video/scripts/visual.py handover musiclab 120
+```
+
+Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief, no such version or background, an empty title, no rendered video or master WAV for `handover`), 3 refused (a blocked name, a new image without `--approve`, a title too long or naming a banned phrase, a blocked name or banned phrase in the hand-over), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media tests (`tests/test_visual_media.py`, marker `media`) run the real ffmpeg on a 1376x768 image and check 1920x1080, and render a 3-second fixture track in Chrome and check a 1920x1080 MP4 of its length with audio whose loud frame differs from a silent one.
 
 ---
 

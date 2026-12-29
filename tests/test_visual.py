@@ -271,3 +271,65 @@ def test_a_title_too_long_or_naming_a_blocked_name_or_banned_phrase_is_refused(t
     code, _, err, filmed = video(tmp_path, capsys, title=title)
     assert code == 3 and "title" in err and filmed == []
     assert not (rendered / "render").exists()
+
+
+def handover(root, capsys):
+    code = visual.main(["handover", "example", str(TRACK)], root=root)
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+@pytest.fixture
+def filmed(tmp_path, rendered, capsys):
+    """The track with its video rendered as "Night Drive" from v1."""
+    assert video(tmp_path, capsys)[0] == 0
+    return rendered
+
+
+def test_handover_names_the_video_title_ai_note_master_and_disclosure_and_uploads_nothing(tmp_path, filmed, capsys):
+    code, out, err = handover(tmp_path, capsys)
+    assert code == 0, err
+    text = (filmed / "handover.md").read_text()
+    assert f"videos/{TRACK}/render/final.mp4" in text
+    assert f"videos/{TRACK}/versions/v1.wav" in text and "C2PA" in text
+    assert "\n## Title\n\nNight Drive\n" in text and len("Night Drive") <= MUSIC["title_max"]
+    description = text.split("## Description\n", 1)[1].split("\n## ", 1)[0]
+    assert "This music was generated with AI (Google Lyria 4)" in description
+    assert "122 BPM" in description and "A minor" in description and "euphoric" in description
+    assert all(trait in description for trait in MUSIC["style"]["traits"])
+    assert "Altered or synthetic content" in text and "Yes" in text
+    assert "not monetize" in text and "upload" in text.lower()
+    report = json.loads(out)
+    assert report["file"] == f"videos/{TRACK}/handover.md" and report["title"] == "Night Drive"
+    assert report["video"] == f"videos/{TRACK}/render/final.mp4"
+    assert report["master"] == f"videos/{TRACK}/versions/v1.wav"
+
+
+def test_handover_without_a_rendered_video_names_visual_video(tmp_path, rendered, capsys):
+    code, _, err = handover(tmp_path, capsys)
+    assert code == 2 and "visual.py video" in err
+    assert not (rendered / "handover.md").exists()
+
+
+def test_handover_without_the_master_wav_is_bad_input(tmp_path, filmed, capsys):
+    (filmed / "versions" / "v1.wav").unlink()
+    code, _, err = handover(tmp_path, capsys)
+    assert code == 2 and "v1.wav" in err and not (filmed / "handover.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("trait", "name"), [("pads like Example Artist", "Example Artist"), ("a banger drop", "banger")]
+)
+def test_handover_refuses_a_blocked_name_or_banned_phrase_in_its_text(tmp_path, filmed, capsys, trait, name):
+    written = yaml.safe_load((filmed / "brief.yaml").read_text())
+    written["traits"].append(trait)
+    (filmed / "brief.yaml").write_text(yaml.safe_dump(written))
+    code, _, err = handover(tmp_path, capsys)
+    assert code == 3 and name in err and not (filmed / "handover.md").exists()
+
+
+def test_handover_refuses_a_title_now_over_title_max(tmp_path, filmed, capsys):
+    record = json.loads((filmed / "render" / "video.json").read_text())
+    (filmed / "render" / "video.json").write_text(json.dumps(record | {"title": "x" * 71}))
+    code, _, err = handover(tmp_path, capsys)
+    assert code == 3 and "title_max" in err and not (filmed / "handover.md").exists()

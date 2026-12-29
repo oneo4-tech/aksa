@@ -1,7 +1,8 @@
-"""Make a music channel track's video: its background art and its audio-reactive video.
+"""Make a music channel track's video: its background art, its audio-reactive video, and its hand-over.
 
 Usage: uv run --env-file .env agentic/skills/content/make-track-video/scripts/visual.py art CHANNEL N [--approve]
        uv run agentic/skills/content/make-track-video/scripts/visual.py video CHANNEL N --version V<K> --title TITLE
+       uv run agentic/skills/content/make-track-video/scripts/visual.py handover CHANNEL N
 
 art: one Gemini image (design-thumbnail's MODEL, Gemini 3.1 Flash Image, aspect ratio 16:9,
 about USD 0.07, design-thumbnail's PRICE_USD) from a prompt built from videos/<N>/brief.yaml
@@ -29,11 +30,21 @@ leaves no final.mp4. render/video.json records the report and the time, so the h
 uses the same title. Prints {file, version, title, width, height, fps, frames, seconds}.
 Refused: a title over title_max or naming a blocked name or banned phrase.
 
+handover: local, no request, uploads nothing. Reads render/video.json (the title and version
+video drew, never asked again) and brief.yaml, and writes videos/<N>/handover.md for the
+owner: the video path, the master WAV versions/<version>.wav to keep (it carries the C2PA
+metadata; the MP4 does not), the title, a description (the title, the brief's BPM, key, and
+mood, the style traits, and AI_NOTE), and the YouTube Studio steps (upload the MP4, set
+Altered or synthetic content to Yes, do not monetize). Prints {file, video, master, version,
+title}. Refused: a title now over title_max, or a blocked name or banned phrase anywhere in
+the hand-over.
+
 Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error, a PNG not
 1920x1080, or the key missing, 2 bad input (an invalid or non-music channel, a track folder
 not filed by content_issue.py new, a missing brief, version, or background, an empty
-title), 3 refused (a blocked name, a new image without --approve, a title too long or
-naming a banned phrase), 4 blocked (HTTP 429 quota or a Gemini content block; rerun later
+title, no rendered video or its master WAV for handover), 3 refused (a blocked name, a new
+image without --approve, a title too long or naming a banned phrase, a blocked name or
+banned phrase in the hand-over), 4 blocked (HTTP 429 quota or a Gemini content block; rerun later
 or after changing the brief).
 """
 
@@ -79,6 +90,7 @@ AUDIO_KBPS = 384  # YouTube's recommended stereo AAC bitrate
 VERSION = re.compile(r"v\d+")
 LOW_HZ, HIGH_HZ = 150, 2000  # band edges: kick and sub bass below LOW_HZ, hats and air above HIGH_HZ
 # Gemini's reasons for an image it will not make: a prompt block or a candidate stopped for its content.
+AI_NOTE = "This music was generated with AI (Google Lyria 4)."
 BLOCK_REASONS = {"SAFETY", "IMAGE_SAFETY", "PROHIBITED_CONTENT", "IMAGE_PROHIBITED_CONTENT", "BLOCKLIST"}
 
 Post = Callable[[dict, str], dict]
@@ -362,6 +374,73 @@ def make_video(
     return report
 
 
+def handover_text(workspace: str, number: int, report: dict, brief: dict) -> str:
+    """handover.md: the files, the title, the description with the AI note, and the YouTube Studio steps."""
+    video, master, title = report["file"], f"videos/{number}/versions/{report['version']}.wav", report["title"]
+    choices = brief["choices"]
+    sound = "\n".join(f"- {trait}" for trait in brief["traits"])
+    return f"""# Hand-over: {title}
+
+Nothing was uploaded: the owner uploads this video. Paths are in the channel workspace, .projects/content/{workspace}/.
+
+- Video: {video}
+- Master WAV: {master}. Keep it: it carries the C2PA metadata that marks the music as AI-generated; the MP4 does not.
+
+## Title
+
+{title}
+
+## Description
+
+{title}
+
+{choices["bpm"]} BPM, {choices["key"]}, {choices["mood"]}.
+
+The sound:
+{sound}
+
+{AI_NOTE}
+
+## YouTube Studio steps
+
+1. Upload {video} with the title and description above.
+2. Under Altered or synthetic content (AI use), choose Yes: the music is AI-generated.
+3. Do not monetize this video.
+4. Keep the master WAV {master}.
+"""
+
+
+def make_handover(channel: youtube_channel.Channel, number: int) -> dict:
+    """videos/<n>/handover.md for the rendered video, from render/video.json and the brief; uploads nothing."""
+    folder = track.track_folder(channel, number)
+    run_video = f"run {Path(__file__).name} video first"
+    if not (folder / "render" / "final.mp4").is_file():
+        raise track.BadInput(f"videos/{number}/render/final.mp4: no rendered video; {run_video}")
+    try:
+        report = json.loads((folder / "render" / "video.json").read_text())
+        title, version = report["title"], report["version"]
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError):
+        raise track.BadInput(f"videos/{number}/render/video.json: missing or unreadable; {run_video}") from None
+    if not (folder / "versions" / f"{version}.wav").is_file():
+        raise track.BadInput(f"videos/{number}/versions/{version}.wav: the master WAV is missing; restore it first")
+    if problems := title_problems(title, channel.config):
+        raise track.Refused(f'the title "{title}": ' + "; ".join(problems))
+    text = handover_text(channel.workspace.name, number, report, track.read_brief(folder))
+    config = channel.config
+    if found := track.blocked_in(text, config["blocked_names"]) + track.blocked_in(text, config["banned_phrases"]):
+        raise track.Refused(
+            "the hand-over names these; change the brief or the channel style:\n  " + "\n  ".join(found)
+        )
+    (folder / "handover.md").write_text(text)
+    return {
+        "file": f"videos/{number}/handover.md",
+        "video": report["file"],
+        "master": f"videos/{number}/versions/{version}.wav",
+        "version": version,
+        "title": title,
+    }
+
+
 def main(
     argv: list[str] | None = None,
     root: Path = REPO_ROOT,
@@ -381,11 +460,16 @@ def main(
     video.add_argument("number", type=int, help="the track's content issue number")
     video.add_argument("--version", required=True, help="the track version to show, v<K> in versions/")
     video.add_argument("--title", required=True, help="the track's name, drawn on the video")
+    hand = commands.add_parser("handover", help="write the rendered video's hand-over for the owner's upload")
+    hand.add_argument("channel")
+    hand.add_argument("number", type=int, help="the track's content issue number")
     args = parser.parse_args(argv)
     try:
         channel = youtube_channel.load(args.channel, root)
         if args.command == "art":
             result = make_art(channel, args.number, args.approve, post, to_png)
+        elif args.command == "handover":
+            result = make_handover(channel, args.number)
         else:
             result = make_video(channel, args.number, args.version, args.title, decode, film)
     except (youtube_channel.ChannelError, track.BadInput) as error:
