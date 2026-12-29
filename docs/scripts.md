@@ -23,6 +23,7 @@ Deterministic operations in `agentic/scripts/`. All have tests in `tests/`.
 | `thumbnail.py` (skill `design-thumbnail`) | Compose a video's thumbnail, or up to 3 candidates and their contact sheet, from a layout template with the exact challenge text, around cached, text-free Gemini art or none | `CHANNEL N --text [--text ...] [--subject] [--layout] [--code --mark --marker --chip] [--candidates] [--new-art]`, or `--pick K` |
 | `branding.py` (skill `brand-channel`) | Generate the channel's avatar, banner, watermark, and wordmarks from the logo spec geometry and palette, as SVG and PNG | `CHANNEL` |
 | `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, approve its lyrics, render it with Lyria 4, and refine a version with Lyria 4 edits | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]`, `lyrics CHANNEL N [--approve]`, `render CHANNEL N`, `edit CHANNEL N --from v<k> --kind section\|stem\|extend --note TEXT` |
+| `visual.py` (skill `make-track-video`) | Generate a music channel track's 1920x1080 background art with Gemini on the owner's yes, cached by prompt | `art CHANNEL N [--approve]` |
 | `check_pr_review.py` | CI gate: verify `review-component` in PR body | — |
 | `new_worktree.py` | Create git worktree with links + vendor folders | `<branch>` |
 
@@ -297,6 +298,17 @@ uv run --env-file .env agentic/skills/content/compose-track/scripts/track.py edi
 ```
 
 Exit codes: 0 written, 1 a Gemini or file error or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/` from `content_issue.py new`, a choice outside the style, an arrangement outside `style.minutes`, a missing brief or lyrics file, an edit's `--from` version with no file or interaction id), 3 refused (a blocked name, unapproved lyrics, audio outside `style.minutes`), 4 blocked (HTTP 429 or a Lyria content block).
+
+### visual.py (`make-track-video`)
+
+`art` builds an image prompt from `videos/<n>/brief.yaml` (`choices.mood`, `key`, `arc`, and `traits`) and the channel `palette` in words (hue names from design-thumbnail's `field_words`, never hex codes), asking for abstract art with no text, people, logos, or instruments and a calm centre for the visualizer. A `blocked_names` entry in the prompt is refused before any request (compose-track's check). The background is cached by prompt: when `videos/<n>/art.json` holds this prompt and `art/background.png` exists, it is reused at no cost, with or without `--approve`. Otherwise stderr names the cost and only `--approve`, the owner's yes for this track, pays for one Gemini `generateContent` request (design-thumbnail's `gemini-3.1-flash-image`, aspect ratio 16:9, about USD 0.07); without it the run is refused. ffmpeg scales and crops the image to fill exactly 1920x1080 as `videos/<n>/art/background.png`, and `art.json` records `{prompt, model, cost_usd, time, file}`. Needs `GEMINI_API_KEY` only for a new image, never printed; a missing key stops before any request.
+
+```bash
+# Prints JSON (file, prompt, image generated or cached, cost_usd, width, height); about USD 0.07 a new image
+uv run --env-file .env agentic/skills/content/make-track-video/scripts/visual.py art musiclab 120 --approve
+```
+
+Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief), 3 refused (a blocked name, a new image without `--approve`), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media test (`tests/test_visual_media.py`, marker `media`) runs the real ffmpeg on a 1376x768 image and checks 1920x1080.
 
 ---
 
