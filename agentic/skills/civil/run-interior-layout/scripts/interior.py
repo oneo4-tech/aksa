@@ -21,8 +21,8 @@ rules its closest arrangement breaks.
 mood: prints the AI image count and cost; only --yes, the owner's yes for this run,
 requests them.
 portfolio: portfolio.pdf from work/plan.json and work/layouts.json (scripts/portfolio.py): a
-cover, then per variant the furnished plan of each floor to a stated scale, a sheet per furnished
-room, and the furniture schedule.
+cover, then per variant the furnished plan of each floor to a stated scale with its geometric 3D
+cutaway, a sheet per furnished room with its 3D view, and the furniture schedule.
 
 mood is not built yet: it exits 1 saying so (#66).
 

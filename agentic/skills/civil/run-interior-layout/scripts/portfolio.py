@@ -2,13 +2,16 @@
 work/layouts.json, all geometry in millimetres (#66).
 
 Pages: a cover naming each variant with its style and palette; then per variant, the furnished
-plan of each floor, a room sheet per furnished room, and the furniture schedule. Plans are vector
+plan of each floor, its cutaway, a room sheet per furnished room, and the furniture schedule. Plans are vector
 drawings of the plan's walls, windows, doors, fixtures, and room outlines only, so existing
 furniture in the source drawing never shows. Each plan sits in axes sized so one drawing mm is
 exactly 1/N mm of paper at a standard scale 1:N, the largest that fits, stated on the page with a
-scale bar. Room sheets leave the upper right free for the room's 3D view.
+scale bar. A room sheet shows its room in 3D at the upper right, and a cutaway page the whole floor:
+geometric views built from the same plan.json walls, windows, and fixtures and layouts.json pieces
+as the plans, each piece raised to its catalogue height and the walls cut low so the furniture shows.
 """
 
+import itertools
 import math
 from collections import Counter
 from datetime import date
@@ -18,9 +21,11 @@ import layout
 import matplotlib
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.collections import LineCollection
+from matplotlib.colors import to_hex, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Arc, Rectangle
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from plan import PlanError
 
 PAPER = (420, 297)  # A3 landscape, mm
@@ -31,6 +36,12 @@ COLUMN = 280  # paper mm from the left: the legend column
 MARGIN = 16  # paper mm kept round a drawing for its dimensions
 INK, MUTED, RULE, WALL_FILL = "#1e2a33", "#5b6873", "#c9d0d6", "#f6f6f4"
 WINDOW, FIXTURE = "#3f7cac", "#d9dde0"
+WALL_CUT = 1067  # mm, 3 ft 6 in: 3D walls are cut this low so the furniture shows
+TILE = 300  # mm: floors and walls are drawn in pieces this size so the 3D depth sort holds
+FIXTURE_HEIGHT = 850  # mm: plan.json gives fixtures no height; drawn at counter height
+WALL_3D = "#d9dee3"
+ELEVATION, AZIMUTH = 38, -58  # degrees: the 3D camera, above the south east
+CAMERA = (math.cos(math.radians(AZIMUTH)), math.sin(math.radians(AZIMUTH)))  # towards it, in plan
 FOOTER = "{project}: furnished interior layout for design discussion, not a construction drawing; check every dimension on site."
 
 
@@ -110,6 +121,111 @@ def draw_floor(ax, floor: dict, furnished: set[str], colours: dict) -> None:
         ax.plot([cx, tip[0]], [cy, tip[1]], color=INK, lw=0.8, zorder=3)
     for x0, y0, x1, y1 in floor["fixtures"]:
         ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=FIXTURE, ec=MUTED, lw=0.5, hatch="////", zorder=2))
+
+
+def shade(colour: str, factor: float) -> str:
+    return to_hex(tuple(channel * factor for channel in to_rgb(colour)))
+
+
+def box_faces(box, height: float, colour: str, against: str | None = None) -> list[tuple[list, str]]:
+    """A box standing on the floor: its top in colour and the sides the camera sees, shaded by the way
+    they face; the side against a wall only above WALL_CUT, as the wall hides the rest."""
+    x0, y0, x1, y1 = box
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    faces = [([(x, y, height) for x, y in corners], colour)]
+    for k, (side, normal) in enumerate((("S", (0, -1)), ("E", (1, 0)), ("N", (0, 1)), ("W", (-1, 0)))):
+        if normal[0] * CAMERA[0] + normal[1] * CAMERA[1] <= 0:
+            continue
+        base = min(WALL_CUT, height) if side == against else 0
+        segment = (*corners[k], *corners[(k + 1) % 4])
+        faces += upright(segment, height, shade(colour, 0.82 if normal[1] else 0.68), base)
+    return faces
+
+
+def clip(segment, view) -> tuple[float, ...] | None:
+    """The part of segment x0, y0, x1, y1 inside the box view, or None (Liang-Barsky)."""
+    x0, y0, x1, y1 = segment
+    dx, dy = x1 - x0, y1 - y0
+    low, high = 0.0, 1.0
+    for p, q in ((-dx, x0 - view[0]), (dx, view[2] - x0), (-dy, y0 - view[1]), (dy, view[3] - y0)):
+        if p == 0:
+            if q < 0:
+                return None
+            continue
+        t = q / p
+        if p < 0:
+            low = max(low, t)
+        else:
+            high = min(high, t)
+    if low >= high:
+        return None
+    return x0 + low * dx, y0 + low * dy, x0 + high * dx, y0 + high * dy
+
+
+def upright(segment, height: float, colour: str, base: float = 0) -> list[tuple[list, str]]:
+    """A line on the floor raised from base to height, in pieces at most TILE long and TILE high."""
+    x0, y0, x1, y1 = segment
+    count = max(1, math.ceil(math.dist((x0, y0), (x1, y1)) / TILE))
+    points = [(x0 + (x1 - x0) * k / count, y0 + (y1 - y0) * k / count) for k in range(count + 1)]
+    if height <= base:
+        return []
+    bands = math.ceil((height - base) / TILE)
+    levels = [base + (height - base) * k / bands for k in range(bands + 1)]
+    return [
+        ([(*a, low), (*b, low), (*b, high), (*a, high)], colour)
+        for a, b in itertools.pairwise(points)
+        for low, high in itertools.pairwise(levels)
+    ]
+
+
+def inside(point, box) -> bool:
+    return box[0] <= point[0] <= box[2] and box[1] <= point[1] <= box[3]
+
+
+def scene(floor: dict, items: list[dict], view, furnished: set[str], colours: dict) -> list[tuple[list, str]]:
+    """The 3D faces, with their colours, of the part of the floor inside view: floor tiles, the
+    walls and windows of plan.json cut at WALL_CUT, its fixtures, and the layouts.json pieces at
+    their catalogue heights."""
+    faces = []
+    for x in range(math.floor(view[0]), math.ceil(view[2]), TILE):
+        for y in range(math.floor(view[1]), math.ceil(view[3]), TILE):
+            tile = (x, y, min(x + TILE, view[2]), min(y + TILE, view[3]))
+            middle = ((tile[0] + tile[2]) / 2, (tile[1] + tile[3]) / 2)
+            if any(inside(tile[:2], i["box"]) and inside(tile[2:], i["box"]) for i in items):
+                continue  # hidden under a piece; drawn, it could sort in front of it
+            room = next((r for r in floor["rooms"] if inside(middle, r["outline"])), None)
+            colour = WALL_3D if room is None else colours["floor"] if room["name"] in furnished else WALL_FILL
+            faces.append(
+                ([(tile[0], tile[1], 0), (tile[2], tile[1], 0), (tile[2], tile[3], 0), (tile[0], tile[3], 0)], colour)
+            )
+    for lines, colour in ((floor["walls"], WALL_3D), (floor["windows"], WINDOW)):
+        for line in lines:
+            if part := clip(line, view):
+                across = abs(part[2] - part[0]) / (math.dist(part[:2], part[2:]) or 1)  # 1 for an east-west line
+                faces += upright(part, WALL_CUT, shade(colour, 0.84 + 0.12 * across))
+    for fixture in floor["fixtures"]:
+        if inside(fixture[:2], view) and inside(fixture[2:], view):
+            faces += box_faces(fixture, FIXTURE_HEIGHT, FIXTURE)
+    for item in items:
+        height = layout.CATALOGUE["pieces"][item["name"]]["height"]
+        faces += box_faces(item["box"], height, colours["furniture"], item["against"])
+    return faces
+
+
+def draw_3d(fig: Figure, area: tuple[float, ...], faces: list[tuple[list, str]], view) -> None:
+    """faces in one depth-sorted collection, seen from above, true to proportion, in area (paper mm);
+    floor tiles edged a shade darker, other faces seamless so each piece reads by its shading."""
+    ax = fig.add_axes(tuple(v / PAPER[k % 2] for k, v in enumerate(area)), projection="3d")
+    polygons, colours = zip(*faces)
+    edges = [shade(colour, 0.9) if all(z == 0 for *_, z in polygon) else colour for polygon, colour in faces]
+    ax.add_collection3d(Poly3DCollection(polygons, facecolors=colours, edgecolors=edges, linewidths=0.3))
+    top = max(z for polygon in polygons for *_, z in polygon)
+    ax.set_xlim(view[0], view[2])
+    ax.set_ylim(view[1], view[3])
+    ax.set_zlim(0, top)
+    ax.set_box_aspect((view[2] - view[0], view[3] - view[1], top))
+    ax.view_init(elev=ELEVATION, azim=AZIMUTH)
+    ax.set_axis_off()
 
 
 def ink_on(colour: str) -> str:
@@ -274,6 +390,25 @@ def plan_page(floor: dict, number: int, variant: dict, rooms: list[dict], projec
     return fig
 
 
+def cutaway(floor: dict, number: int, variant: dict, rooms: list[dict], project: str, page_number: int) -> Figure:
+    fig = page(
+        f"{variant['name']}: {variant['style']['name']}, cutaway, {floor_name(number)}",
+        "Geometric 3D of the whole floor from the plan's walls and the variant's furniture at its heights;"
+        " walls cut at 1067 mm (3 ft 6 in). Not to scale.",
+        project,
+        page_number,
+    )
+    view = bounds(floor)
+    items = [item for room in rooms for item in room["items"]]
+    draw_3d(
+        fig,
+        (12, 20, 396, 242),
+        scene(floor, items, view, {r["name"] for r in rooms}, variant["style"]["colours"]),
+        view,
+    )
+    return fig
+
+
 def room_sheet(floor: dict, number: int, variant: dict, room: dict, project: str, page_number: int) -> Figure:
     outline = next(r for r in floor["rooms"] if r["name"] == room["name"])
     x0, y0, x1, y1 = outline["outline"]
@@ -291,13 +426,21 @@ def room_sheet(floor: dict, number: int, variant: dict, room: dict, project: str
     dimension(ax, (x0, y0), (x1, y0), -20 * scale, f"{ft_in(x1 - x0)} ({x1 - x0:.0f} mm)", scale)
     dimension(ax, (x0, y0), (x0, y1), -20 * scale, f"{ft_in(y1 - y0)} ({y1 - y0:.0f} mm)", scale)
     scale_bar(fig, COLUMN, 236, scale)
-    text(fig, COLUMN, 120, "Furniture, W x D x H mm", size=10, weight="bold")
+    text(fig, COLUMN, 220, "3D view, walls cut at 1067 mm", size=10, weight="bold")
+    view = grow(outline["outline"], 300)
+    draw_3d(
+        fig,
+        (COLUMN - 4, 76, 136, 140),
+        scene(floor, room["items"], view, {room["name"]}, variant["style"]["colours"]),
+        view,
+    )
+    text(fig, COLUMN, 66, "Furniture, W x D x H mm", size=10, weight="bold")
     for k, item in enumerate(room["items"]):
         w, d = item["size"]
         height = layout.CATALOGUE["pieces"][item["name"]]["height"]
         against = f"against the {item['against']} wall" if item["against"] else "free standing"
-        text(fig, COLUMN, 112 - 7 * k, f"{item['name']} {w} x {d} x {height}", size=8.5)
-        text(fig, COLUMN + 80, 112 - 7 * k, against, size=7.5, color=MUTED)
+        text(fig, COLUMN, 58 - 7 * k, f"{item['name']} {w} x {d} x {height}", size=8.5)
+        text(fig, COLUMN + 80, 58 - 7 * k, against, size=7.5, color=MUTED)
     return fig
 
 
@@ -345,6 +488,7 @@ def write(plan: dict, layouts: dict, path: Path, project: str) -> int:
         pairs = list(zip(plan["floors"], variant["floors"]))
         for number, (floor, furnished) in enumerate(pairs, 1):
             figures.append(plan_page(floor, number, variant, furnished["rooms"], project, len(figures) + 1))
+            figures.append(cutaway(floor, number, variant, furnished["rooms"], project, len(figures) + 1))
         for number, (floor, furnished) in enumerate(pairs, 1):
             for room in furnished["rooms"]:
                 figures.append(room_sheet(floor, number, variant, room, project, len(figures) + 1))

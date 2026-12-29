@@ -402,7 +402,7 @@ def test_portfolio_has_cover_and_per_variant_plan_rooms_and_schedule(count, tmp_
                 height = layout.CATALOGUE["pieces"][item["name"]]["height"]
                 w, d = item["size"]
                 assert f"Floor 1 {room['name']} {item['name']} {w} x {d} x {height} 1" in schedule, item["name"]
-    assert len(doc) == 1 + count * (1 + 3 + 1)
+    assert len(doc) == 1 + count * (1 + 1 + 3 + 1)  # cover; per variant: plan, cutaway, 3 room sheets, schedule
 
 
 def line_lengths(page) -> list[float]:
@@ -472,3 +472,36 @@ def test_portfolio_cover_keeps_each_variants_palette_above_the_next_heading(colo
             boxes += [pymupdf.Rect(w[:4]) for w in words if w[4] == colour]
             assert len(boxes) == 2, colour
             assert all(box.y1 <= heading[1] for box in boxes), (colour, after["name"])
+
+
+def fills(page, colour: str, right_of: float = 0) -> int:
+    """How many shapes on page are filled exactly in colour, '#rrggbb', left edge at or past x right_of points."""
+    rgb = tuple(int(colour[k : k + 2], 16) / 255 for k in (1, 3, 5))
+    return sum(
+        1
+        for path in page.get_drawings()
+        if path.get("fill") and path["fill"] == pytest.approx(rgb, abs=0.003) and path["rect"].x0 >= right_of
+    )
+
+
+@pytest.mark.media
+def test_portfolio_has_3d_per_room_and_cutaway(tmp_path):
+    """Every piece of layouts.json shows as one top face in its furniture colour: once in its room
+    sheet's 3D view, right of that view's heading, and once in its floor's cutaway."""
+    path = furnished(tmp_path, 3)
+    assert portfolio(tmp_path) == 0
+    doc = pymupdf.open(path)
+    pages = [" ".join(text_rows(page)) for page in doc]
+    for variant in layouts(tmp_path)["variants"]:
+        colour = variant["style"]["colours"]["furniture"]
+        for number, floor in enumerate(variant["floors"], 1):
+            [cutaway] = [
+                p for p, text in zip(doc, pages) if sheets([text], variant["name"], f"cutaway, Floor {number}")
+            ]
+            assert fills(cutaway, colour) == sum(len(room["items"]) for room in floor["rooms"]), variant["name"]
+            for room in floor["rooms"]:
+                [sheet] = [
+                    p for p, text in zip(doc, pages) if sheets([text], variant["name"], f"room sheet, {room['name']}")
+                ]
+                [heading] = [w for w in sheet.get_text("words") if w[4] == "3D"]
+                assert fills(sheet, colour, right_of=heading[0]) == len(room["items"]), (variant["name"], room["name"])
