@@ -110,6 +110,7 @@ uv run python -m agentic.scripts.factory_issue labels
 Loads a YouTube channel from its workspace `.projects/content/yt-<channel>/` (never committed to aksa):
 - `channel.yaml`: machine values (name, url, voice, palette, loudness, music_db, cadence with its weekly owner-hours budget, labels, pronunciation, banned_phrases, title_max, demos with the public demo repository and its local clone folder under `.projects/content/`, thumbnail with the art style every thumbnail's art is asked in, branding with the wordmark suffix words and the banner's two lines); schema in the script docstring
 - `style-guide.md`: human rules, one `##` section per required heading (Voice through Gate 3 checklist, listed in `SECTIONS`)
+- `kind` (optional): `video` (default) or `music`. A music channel keeps the fields `brand-channel` and `content_issue.py` read (name, url, palette, loudness, labels, banned_phrases, title_max, branding, optional background), adds `style` (bpm and minutes ranges, traits, keys, moods, energy arcs, lead focuses) and `blocked_names`, and has its own headings (`MUSIC_SECTIONS`: Sound through Gate 3 checklist)
 
 A missing file, field, or section stops with a message naming each one.
 
@@ -121,7 +122,7 @@ uv run agentic/scripts/youtube_channel.py check testlab
 uv run agentic/scripts/youtube_channel.py init testlab
 ```
 
-Content scripts import `load(channel)` and the pure writing checks `banned_phrases(text, config)` (the channel's banned phrases found in text: whole words, any case, any spacing, curly apostrophes matched) and `title_ok(title, config)` (non-blank and at most `title_max` characters); no tracked file holds a channel URL.
+Content scripts import `load(channel)` (its `kind` is `video` or `music`) and the pure writing checks `banned_phrases(text, config)` (the channel's banned phrases found in text: whole words, any case, any spacing, curly apostrophes matched) and `title_ok(title, config)` (non-blank and at most `title_max` characters); no tracked file holds a channel URL.
 
 ---
 

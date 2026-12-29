@@ -359,3 +359,110 @@ def test_phrases_in_matches_any_list_as_banned_phrases_does():
 )
 def test_title_ok_allows_at_most_title_max_characters(title, ok):
     assert yc.title_ok(title, {"title_max": 60}) is ok
+
+
+# A music channel (#65, AC11): kind music keeps the fields brand-channel reads, adds the style profile and the
+# blocked names, and has its own style-guide headings.
+
+MUSIC = {
+    "kind": "music",
+    "name": "Example Music Lab",
+    "url": "https://example.com/channel/example-music",
+    "palette": {"background": "#0B0B12", "syntax": "#7C4DFF", "name": "#F2EFE6", "suffix": "#00E5FF"},
+    "loudness": {"lufs": -14, "true_peak": -1.0},
+    "labels": {"channel": "channel:example-music"},
+    "banned_phrases": ["banger"],
+    "title_max": 70,
+    "branding": {"wordmarks": ["musiclab"], "tagline": "Melodic progressive house", "subline": "original tracks"},
+    "style": {
+        "bpm": [120, 124],
+        "minutes": [3, 5],
+        "traits": ["four-on-the-floor soft round kick", "rolling offbeat sub bass with sidechain pump"],
+        "keys": ["A minor", "F minor"],
+        "moods": ["euphoric", "melancholic"],
+        "arcs": ["slow burn", "peak and release"],
+        "leads": ["arpeggio", "pluck"],
+    },
+    "blocked_names": ["Example Artist"],
+}
+
+
+def music_workspace(root, config=MUSIC, sections=yc.MUSIC_SECTIONS):
+    return workspace(root, config=config, guide=style_guide(sections))
+
+
+def test_cli_check_passes_a_valid_music_channel(tmp_path, capsys):
+    music_workspace(tmp_path)
+    assert yc.main(["check", "example"], root=tmp_path) == 0
+    assert "ok" in capsys.readouterr().out
+    channel = yc.load("example", root=tmp_path)
+    assert channel.kind == "music" and list(channel.style) == yc.MUSIC_SECTIONS
+
+
+def test_cli_check_passes_a_video_channel_with_or_without_its_kind(tmp_path):
+    workspace(tmp_path)
+    assert yc.main(["check", "example"], root=tmp_path) == 0
+    assert yc.load("example", root=tmp_path).kind == "video"
+    workspace(tmp_path, config=CONFIG | {"kind": "video"})
+    assert yc.main(["check", "example"], root=tmp_path) == 0
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "style",
+        "blocked_names",
+        "style.bpm",
+        "style.minutes",
+        "style.traits",
+        "style.keys",
+        "style.moods",
+        "style.arcs",
+        "style.leads",
+        "name",
+        "palette",
+        "loudness",
+        "labels.channel",
+        "banned_phrases",
+        "title_max",
+        "branding.wordmarks",
+    ],
+)
+def test_cli_check_names_a_missing_music_field(tmp_path, capsys, field):
+    music_workspace(tmp_path, config=edited(MUSIC, field))
+    assert yc.main(["check", "example"], root=tmp_path) == 2
+    assert re.search(rf"\b{re.escape(field)}: missing", capsys.readouterr().err)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("style.bpm", [124, 120]),
+        ("style.bpm", [120]),
+        ("style.bpm", "120-124"),
+        ("style.minutes", [0, 5]),
+        ("style.minutes", [3, True]),
+        ("style.traits", []),
+        ("style.keys", ["A minor", ""]),
+        ("style.moods", "euphoric"),
+        ("blocked_names", "Example Artist"),
+        ("blocked_names", ["Example Artist", 7]),
+    ],
+)
+def test_cli_check_names_an_invalid_music_field(tmp_path, capsys, field, value):
+    music_workspace(tmp_path, config=edited(MUSIC, field, value))
+    assert yc.main(["check", "example"], root=tmp_path) == 2
+    assert re.search(rf"\b{re.escape(field)}: must", capsys.readouterr().err)
+
+
+def test_cli_check_names_each_missing_music_heading(tmp_path, capsys):
+    music_workspace(tmp_path, sections=yc.SECTIONS)
+    assert yc.main(["check", "example"], root=tmp_path) == 2
+    err = capsys.readouterr().err
+    assert all(f"'## {s}' missing" in err for s in yc.MUSIC_SECTIONS if s not in yc.SECTIONS)
+
+
+def test_cli_check_names_an_unknown_kind(tmp_path, capsys):
+    workspace(tmp_path, config=CONFIG | {"kind": "podcast"})
+    assert yc.main(["check", "example"], root=tmp_path) == 2
+    assert "kind: must be video or music" in capsys.readouterr().err
