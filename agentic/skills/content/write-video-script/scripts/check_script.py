@@ -44,9 +44,9 @@ Reads videos/<N>/script.json in the channel workspace, written by write-video-sc
               render.py reads them there
       hook    optional in a long-form, required in a Short: HOOK_WORDS (2-8) words of curiosity,
               such as "This test has never failed", shown large and said in say's first sentence
-    compare   two named things side by side, such as testing versus checking:
-      left    {"heading": "Checking", "items": ["what it is", "an example", ...]}
-      right   {"heading": "Testing", "items": [...]}; each side says what it is, then examples
+    compare   two named things side by side, such as unit tests versus end-to-end tests:
+      left    {"heading": "Unit tests", "items": ["what it is", "an example", ...]}
+      right   {"heading": "End-to-end tests", "items": [...]}; each side says what it is, then examples
     repo      the AI kit's GitHub folder, introduced before any scene uses the kit:
       repo    the GitHub repository, owner/name, such as "example-org/example-demos"
       path    the folder in it, such as "12-mocked-tests/ai-kit"

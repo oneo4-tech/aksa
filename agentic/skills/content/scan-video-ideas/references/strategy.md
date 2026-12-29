@@ -22,6 +22,8 @@ Every idea teaches the tester's mindset in the AI era, under one message: trust 
 - The bugs AI is biased to miss or not look for: which problem would the AI's own checks never surface?
 - What AI does not figure out: the human requirement, intent, context, and impact (who uses it, what they need, what happens to them when it goes wrong).
 
+The tester's view: the card puts the tester and what the tester does (checks, doubts, finds, asks) first, in its claim, tester question, proof, title, title options, and thumbnail text; a tool, judge, or vendor is what the tester examines, never the story's viewpoint (owner, #111 gate 1).
+
 Fair claims: AI tests exceptions, errors, and edge cases too, so never claim it tests only the happy path; state a limit only as a cited source or the demo's own run shows it.
 
 Examples: prefer a human-requirement example (a need, intent, or impact the prompt never stated) over a code-specific bug such as a time zone, a double submit, or logging. Use a neutral domain whose harm the viewer still sees, such as a dental clinic, never a sensitive personal topic (fertility, sexual or mental health, religion, money trouble), even when the point is privacy.

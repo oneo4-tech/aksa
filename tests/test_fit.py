@@ -70,3 +70,17 @@ def test_a_long_form_without_its_demo_record_is_refused(tmp_path, capsys):
 
 def test_an_unknown_channel_is_bad_input(tmp_path, capsys):
     assert fit.main(["nochannel", "42", "demo/a.py"], root=tmp_path) == 2
+
+
+def test_fit_chars_is_the_widest_line_that_rendered_on_9_16():
+    # #112 AC3: a 60-wide demo line rendered with a mark on 9:16 (#103 tests/test_ai.py).
+    assert fit.FIT_CHARS == 60
+
+
+def test_a_file_that_is_not_utf8_text_is_refused_naming_it(demo, tmp_path, capsys):
+    (demo / "demo/logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe")
+    write(demo, "demo/a.py", 5)
+    code, out, err = run(tmp_path, capsys, "demo/logo.png", "demo/a.py")
+    assert code == 3
+    assert "refused: demo/logo.png: not UTF-8 text" in err
+    assert "fits: demo/a.py" in out

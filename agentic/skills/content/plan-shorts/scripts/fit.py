@@ -6,8 +6,8 @@ Reads, in the channel workspace, the long-form's videos/<N>/demo.json (from buil
 folder in the demo repository clone, channel.yaml demos.path), and each FILE, a path in that folder such as
 demo/reminders.py, as render-video shows it (tabs as four columns).
 
-It refuses (exit 3), naming each, a FILE not in the demo folder and a FILE whose longest line is wider than
-FIT_CHARS characters, with the fix: a compact demo folder, or a line range (a code scene's or split side's lines)
+It refuses (exit 3), naming each, a FILE not in the demo folder, a FILE that is not UTF-8 text, and a FILE whose
+longest line is wider than FIT_CHARS characters, with the fix: a compact demo folder, or a line range (a code scene's or split side's lines)
 showing only a narrow part. It refuses a long-form without demo.json or its folder. Every file fitting, it prints
 each with its width.
 
@@ -23,9 +23,9 @@ REPO_ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(REPO_ROOT / "agentic" / "scripts"))
 import youtube_channel
 
-# The widest line that rendered with marks on a 9:16 Short: #103's compact demo/reminders.py and reminders_fixed.py,
-# both 48 wide; #92's files, over 100 wide, left marks no room on the 9:16 split.
-FIT_CHARS = 48
+# The widest demo line that rendered with a mark on a 9:16 Short: #103's tests/test_ai.py, 60 wide (#112);
+# #92's files, over 100 wide, left marks no room on the 9:16 split.
+FIT_CHARS = 60
 FIX = "use a compact demo folder, or show a line range of narrow lines (the scene's lines)"
 
 
@@ -39,13 +39,20 @@ def width(text: str) -> int:
 
 
 def problems(folder: Path, names: list[str]) -> tuple[list[str], list[str]]:
-    """Each file's fit as (fits, refused) lines: a missing file or one wider than FIT_CHARS is refused."""
+    """Each file's fit as (fits, refused) lines: a missing file, one not UTF-8 text, or one wider than FIT_CHARS
+    is refused."""
     fits, refused = [], []
     for name in names:
         path = folder / name
         if not path.is_file():
             refused.append(f"{name}: not in the demo folder {folder.name}; {FIX}")
-        elif (wide := width(path.read_text())) > FIT_CHARS:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            refused.append(f"{name}: not UTF-8 text; a Short shows only code or text files")
+            continue
+        if (wide := width(text)) > FIT_CHARS:
             refused.append(f"{name}: {wide} wide, over {FIT_CHARS} for a Short; {FIX}")
         else:
             fits.append(f"{name} ({wide} wide)")

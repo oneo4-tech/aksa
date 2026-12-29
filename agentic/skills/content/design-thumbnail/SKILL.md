@@ -12,17 +12,19 @@ description: Use at a video's packaging stage, from youtube-producer, or when th
 - Written below: `C` for `uv run agentic/scripts/content_issue.py`, `T` for `uv run --env-file .env agentic/skills/content/design-thumbnail/scripts/thumbnail.py`, and `W` for the workspace `.projects/content/yt-<channel>/`.
 - The channel workspace, checked with `uv run agentic/scripts/youtube_channel.py check <channel>`; exit 2: show its message and stop. Read the style guide sections `Thumbnails` and `Visual style`, and in `channel.yaml` the `palette`, `thumbnail.art_style`, and `thumbnail.field` (the two colours of the background gradient; indigo when absent) that `T` applies.
 - The script: `W/videos/<n>/script.json` from `write-video-script`, for its `title`, its claim, and its code scenes; and `W/videos/<n>/demo.json` for the demo folder in the channel's demos repository. Missing script: stop and route the video back to `write-video-script`.
+- The idea card's `thumbnail` recommendation (`layout`, `texts`, optional `art`) in `W/videos/<n>/idea-card.json`, when `scan-video-ideas` wrote one.
 - `GEMINI_API_KEY` in `.env` when new art is needed; missing: say so and stop, never print it. Google Chrome, ffmpeg, and the Space Grotesk and Fira Code font files, as the README's Setup lists; missing: ask the owner to install them and report blocked.
 
 ## Procedure
 
 1. **Check the stage:** `C status <n> --channel <channel>` must show stage `packaging`; else stop and report the stage.
-2. **Choose the layout** (`--layout`; the templates are `references/<layout>.html` with `references/thumbnail.css` and `references/fit.js`):
+2. **Choose the layout**, starting from the idea card's recommended `layout` and keeping it unless a rule below or the script rules it out (say why in the report) (`--layout`; the templates are `references/<layout>.html` with `references/thumbnail.css` and `references/fit.js`):
    - `spot-the-bug`, the channel's signature, for a Spot the Bug video or any video whose claim is one line of code, never for a mindset or human-element video, whose text is the human question (checklist point 12): the demo's code in a panel under a chip naming who wrote it (`--chip`, default "Written by AI"; give the true author, or `--chip ""` to hide it, when AI did not write it), the buggy line marked, the challenge text at the right, art optional (a character with a face below the text).
    - `question` for a video whose claim is a human question, such as a mindset or human-element video (feedback rows 6 and 47): the tester's question AI does not ask, big in two lines, beside a flat drawn tester holding a magnifier, under a chip with the AI cue (`--chip`, default "AI never asks"; `--chip ""` hides it, and then the text must name AI), on the field with the red underline accent. Free: no art, no `--subject`.
    - `face-off` only when the video compares two things and each can fill its half: two characters, one text half over each.
    - Else the default: `split` (subject right, text left) or `big-subject` (one close-up character left, text right), by issue number, so neighbouring videos differ. The owner may name any layout.
-3. **Write the text**, by these rules, which `T` enforces (exit 2 names the broken one):
+3. **Write the text**, starting from the idea card's `texts` (the first recommended), by these rules, which `T` enforces (exit 2 names the broken one):
+   - **Tester's view** (owner, #111 gate 1): prefer text that puts the tester's challenge or question to the viewer, such as "AI judge or tester?" or "Who caught it?", over the tool's or vendor's side.
    - **Challenge or question:** 2 to 4 words that put a challenge or a question to the viewer, a curiosity gap the title does not close, never the title word for word (H4): it ends with "?" or uses a challenge verb (spot, find, catch, guess, fix, break, beat, prove), such as "Can you spot it?", "AI wrote this. Bug?", "Will this fail?", "Which test lies?". A statement such as "Never fails" is refused.
    - **AI cue:** when the script's `title` names AI, the thumbnail shows AI: in the text ("AI wrote this. Bug?"), in the `spot-the-bug` or `question` chip, or as an AI character in the art subject ("a clay robot"). Only AI in the text survives at 168 px, so prefer it in at least one variant.
    - **Accurate:** the question matches what the video answers (F6).
