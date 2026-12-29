@@ -387,6 +387,11 @@ def main():
         o2 = save(plan_figure(name, draw_textures), OUT / f"o2-{key}-2d.png")
         o3 = ai_plan(name, o1)
         pages[name] = {"now": (now2d, now3d), "1": (o1, m3), "2": (o2, m3), "3": (o3, m3)}
+        a3d, b3d = OUT / f"a-{key}-3d.png", AI / f"b-{key}-3d.png"
+        if a3d.exists():
+            pages[name]["3A"] = (o3, a3d)
+        if b3d.exists():
+            pages[name]["3B"] = (o3, b3d)
     write_html(pages)
 
 
@@ -402,7 +407,10 @@ def write_html(pages):
         "1": "Option 1: drawn plan symbols + 3D furniture models (free, exact, repeatable)",
         "2": "Option 2: AI top-view textures per piece, placed at exact size (one-off cost per piece type, then cached) + 3D models",
         "3": "Option 3: AI-rendered top view of each room's plan (per-run cost; not guaranteed to scale) + 3D models",
+        "3A": "Option 3 2D + 3D-A: Blender render of the exact room and furniture (free, exact, about 40 s per room)",
+        "3B": "Option 3 2D + 3D-B: Gemini repaint of the 3D-A render (photoreal; may change pieces, e.g. dresser became a bench)",
     }
+    options = {k: v for k, v in options.items() if all(k in pages[n] for n in ROOMS)}
     blocks_html = []
     for opt, title in options.items():
         cards = "".join(
@@ -411,7 +419,10 @@ def write_html(pages):
             for name in ROOMS
         )
         blocks_html.append(f'<div class="opt" id="opt-{opt}"><h2>{title}</h2>{cards}</div>')
-    buttons = "".join(f'<button data-o="{o}">{"Today" if o == "now" else "Option " + o}</button>' for o in options)
+    buttons = "".join(
+        f'<button data-o="{o}">{"Today" if o == "now" else ("3 + 3D-" + o[1] if len(o) == 2 else "Option " + o)}</button>'
+        for o in options
+    )
     html = f"""<!doctype html><html><head><meta charset="utf-8"><title>PROTOTYPE furniture-drawing</title>
 <style>body{{font:14px system-ui;margin:0;background:#fafafa;color:#1e2a33}}.banner{{background:#b5472f;color:#fff;padding:6px 16px;font-weight:700}}
 #question{{padding:12px 16px;background:#fff;border-bottom:1px solid #ddd}}nav{{padding:10px 16px}}button{{margin-right:6px;padding:6px 12px;border:1px solid #888;background:#fff;border-radius:4px;cursor:pointer}}
@@ -426,4 +437,5 @@ figure{{margin:0;background:#fff;border:1px solid #ddd;padding:8px;flex:1 1 420p
     print("wrote", HERE / "index.html")
 
 
-main()
+if __name__ == "__main__":
+    main()
