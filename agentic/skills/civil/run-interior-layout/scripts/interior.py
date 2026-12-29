@@ -11,7 +11,7 @@ PDFs), work/, and portfolio.pdf. All geometry is in millimetres.
 
 read: the drawing into work/plan.json (scripts/plan.py). --sheet N picks a sheet of several,
 repeated to read several sheets as floors; --room marks a room outline the drawing does not
-close, in mm plan coordinates; --calibrate a,b=MM scales PDF plans: a horizontal span from x=a to
+close, in mm plan coordinates, for the room of that name whose label is nearest it, repeated per room; --calibrate a,b=MM scales PDF plans: a horizontal span from x=a to
 x=b on the page, in PDF points from its left edge, is MM long. Each PDF page is a floor, its
 scale from a 1:N note or the longest labelled dimension, cross-checked against the others within
 3%; a raster or scanned PDF is refused.
@@ -69,9 +69,9 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
-def marks(values: list[str]) -> dict[str, tuple[float, ...]]:
-    """--room NAME=x0,y0,x1,y1 values as outlines by room name. Raises plan.BadInput."""
-    found = {}
+def marks(values: list[str]) -> list[plan.Mark]:
+    """--room NAME=x0,y0,x1,y1 values as (name, outline). Raises plan.BadInput."""
+    found = []
     for value in values:
         name, _, numbers = value.partition("=")
         try:
@@ -80,7 +80,7 @@ def marks(values: list[str]) -> dict[str, tuple[float, ...]]:
             box = ()
         if not name.strip() or len(box) != 4 or not (box[0] < box[2] and box[1] < box[3]):
             raise plan.BadInput(f"--room {value!r} must be NAME=x0,y0,x1,y1 in mm, with x0 < x1 and y0 < y1")
-        found[name.strip()] = box
+        found.append((name.strip(), box))
     return found
 
 

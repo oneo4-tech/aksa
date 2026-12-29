@@ -21,11 +21,12 @@ away from that wall. The rules, each violation naming the item and the rule:
 - overlaps a wall: no wall segment crosses it;
 - overlaps furniture: no two pieces overlap;
 - door swing: it stays out of every door's swing (the box around the swing's quarter circle);
-- window sill zone: it stays out of the zone SILL_ZONE mm either side of a window's line;
+- window sill zone: a piece taller than SILL_HEIGHT stays out of the zone SILL_ZONE mm either side of a
+  window's line; a lower one, such as a sofa or bed, may stand under the window;
 - 600 mm beside bed: a bed keeps BESIDE_BED mm free on both long sides, inside the room, but for
   its side tables;
 - 900 mm walkway: a WALKWAY mm wide path, measured on a CELL mm grid (so within CELL mm), leads from the room's
-  doors (or, with none drawn, the largest free area) to the front of every piece, or to any side
+  doors (or, with none drawn or none open to the room, the largest free area) to the front of every piece, or to any side
   of a free-standing one; low tables used from a seat or bed (LOW_TABLES: coffee and side
   tables) need none of their own, and block it for every piece but seating past a coffee table
   and a bed past its side tables (USED_FROM);
@@ -56,6 +57,7 @@ KITCHEN = re.compile("|".join(f"(?:{p})" for p in CATALOGUE["kitchen"]), re.IGNO
 BESIDE_BED = 600
 WALKWAY = 900
 SILL_ZONE = 600
+SILL_HEIGHT = 900  # mm, 3 ft: a typical window sill; a piece no higher may stand under a window
 COFFEE_GAP = (400, 450)
 USED_FROM = {"seating": "coffee table", "bed": "side table"}  # a kind reached past the low tables used from it
 LOW_TABLES = set(USED_FROM.values())  # kinds that need no walkway of their own
@@ -120,11 +122,40 @@ def swing(door: dict) -> Box:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def grow(box, by: float) -> Box:
+    return box[0] - by, box[1] - by, box[2] + by, box[3] + by
+
+
 def entrance(door: dict) -> Box:
     """Where a door lets people in: its swing and WALKWAY / 2 mm around it."""
-    x0, y0, x1, y1 = swing(door)
-    reach = WALKWAY / 2
-    return x0 - reach, y0 - reach, x1 + reach, y1 + reach
+    return grow(swing(door), WALKWAY / 2)
+
+
+def entry(door: dict, room: dict) -> list[Box]:
+    """Where a door lets people into the room: its entrance and, for a door hinged outside the room whose
+    opening no wall closes off from it, a strip WALKWAY mm into the room across its wall at the opening, as
+    a path's middle runs WALKWAY / 2 clear of the wall; a door behind the room's unbroken wall gets none."""
+    (cx, cy), (x0, y0, x1, y1) = door["centre"], room["outline"]
+    sx0, sy0, sx1, sy1 = swing(door)
+    beyond = {"W": x0 - cx, "E": cx - x1, "S": y0 - cy, "N": cy - y1}
+    side = max(beyond, key=beyond.get)
+    if beyond[side] <= 0:
+        return [entrance(door)]
+    across = {  # from just inside the wall face to the hinge, along the swing's span
+        "W": (cx, sy0, x0 + CELL, sy1),
+        "E": (x1 - CELL, sy0, cx, sy1),
+        "S": (sx0, cy, sx1, y0 + CELL),
+        "N": (sx0, y1 - CELL, sx1, cy),
+    }[side]
+    if any(crosses(wall, across) for wall in room["walls"]):
+        return [entrance(door)]
+    strip = {
+        "W": (cx, sy0, x0 + WALKWAY, sy1),
+        "E": (x1 - WALKWAY, sy0, cx, sy1),
+        "S": (sx0, cy, sx1, y0 + WALKWAY),
+        "N": (sx0, y1 - WALKWAY, sx1, cy),
+    }[side]
+    return [entrance(door), strip]
 
 
 def sill_zone(window) -> Box:
@@ -166,23 +197,31 @@ def walkway(room: dict, items: list[dict]) -> list[Violation]:
     def cells(box) -> np.ndarray:
         return (gx >= box[0]) & (gx <= box[2]) & (gy >= box[1]) & (gy <= box[3])
 
+    def walkable(boxes) -> np.ndarray:
+        """The cells a path's middle may take: WALKWAY / 2 clear of the boxes and the outline's edge, a wall."""
+        blocked = np.zeros(gx.shape, bool)
+        for box in boxes:
+            blocked |= cells(box)
+        free = np.pad(~blocked, 1)
+        return (ndimage.distance_transform_edt(free) * CELL >= WALKWAY / 2)[1:-1, 1:-1]
+
+    # The doors that let people in: a door elsewhere on the floor, or behind the room's wall, reaches no cell
+    # a path could take even in the bare room, and is no entry here.
+    bare = walkable(room["fixtures"])
+    entries = [np.logical_or.reduce([cells(box) for box in entry(door, room)]) for door in room["doors"]]
+    entries = [entry_cells for entry_cells in entries if (entry_cells & bare).any()]
+
     def reached(past: str | None) -> np.ndarray:
         """The cells a WALKWAY mm path reaches from the doors, every piece in the way but low tables of kind past."""
-        blocked = np.zeros(gx.shape, bool)
-        for box in [item["box"] for item in items if item["kind"] != past] + room["fixtures"]:
-            blocked |= cells(box)
-        free = np.pad(~blocked, 1)  # the outline's edge is a wall
-        walkable = (ndimage.distance_transform_edt(free) * CELL >= WALKWAY / 2)[1:-1, 1:-1]
-        parts, count = ndimage.label(walkable)
+        open_cells = walkable([item["box"] for item in items if item["kind"] != past] + room["fixtures"])
+        parts, count = ndimage.label(open_cells)
         if not count:
-            return walkable
-        entries = [cells(entrance(door)) for door in room["doors"]]
-        entries = [entry for entry in entries if entry.any()]  # a door elsewhere on the floor is no entry here
+            return open_cells
         if entries:
-            entered = set(np.unique(parts[np.logical_or.reduce(entries) & walkable]))
+            entered = set(np.unique(parts[np.logical_or.reduce(entries) & open_cells]))
         else:
-            entered = {np.bincount(parts[walkable]).argmax()}
-        return np.isin(parts, list(entered)) & walkable
+            entered = {np.bincount(parts[open_cells]).argmax()}
+        return np.isin(parts, list(entered)) & open_cells
 
     pieces = [item for item in items if item["kind"] not in LOW_TABLES]
     reach = {past: reached(past) for past in {USED_FROM.get(item["kind"]) for item in pieces}}
@@ -208,7 +247,8 @@ def check(room: dict, items: list[dict]) -> list[Violation]:
             found.append(Violation(name, "overlaps furniture"))
         if any(overlaps(box, swing(door)) for door in room["doors"]):
             found.append(Violation(name, "door swing"))
-        if any(overlaps(box, sill_zone(window)) for window in room["windows"]):
+        tall = CATALOGUE["pieces"][name]["height"] > SILL_HEIGHT
+        if tall and any(overlaps(box, sill_zone(window)) for window in room["windows"]):
             found.append(Violation(name, "window sill zone"))
         others = [o["box"] for o in items if o is not item and o["kind"] != "side table"]
         if item["kind"] == "bed" and any(
@@ -320,33 +360,41 @@ def placements(name: str, outline, items=()) -> list[tuple[str, list[dict]]]:
 
 def arrangements(room: dict, kind: str) -> tuple[list[dict], list[Violation]]:
     """The room's valid arrangements, one per anchor and optional piece set, each holding the
-    room's with pieces; with none, the rules broken by the anchor placement closest to passing."""
+    room's with pieces; with none, the rules broken by the placement closest to passing: the anchor's, or,
+    when the anchor fits alone, that of the first piece that then finds no place."""
     spec = CATALOGUE["rooms"][kind]
     optional = spec["optional"]
     subsets = [s for n in range(len(optional), -1, -1) for s in itertools.combinations(optional, n)]
     anchors = [(anchor, first, check(room, first)) for anchor, first in placements(spec["anchor"], room["outline"])]
-    found = []
+    found, misses = [], []
     for anchor in dict.fromkeys(a for a, _, broken in anchors if not broken):
         starts = [first for a, first, broken in anchors if a == anchor and not broken]
         for subset in subsets:
             pieces = spec.get("with", []) + list(subset)
-            items = next((items for first in starts if (items := add(room, first, pieces))), None)
-            if items:
-                found.append({"anchor": anchor, "items": items})
-    closest = min((broken for _, _, broken in anchors), key=len, default=[])
+            for first in starts:
+                items, broken = add(room, first, pieces)
+                if items:
+                    found.append({"anchor": anchor, "items": items})
+                    break
+                misses.append(broken)
+    closest = min(misses or [broken for _, _, broken in anchors], key=len, default=[])
     return found, [] if found else closest
 
 
-def add(room: dict, items: list[dict], pieces) -> list[dict] | None:
-    """The items with each piece added in its first place that passes the check, or None."""
+def add(room: dict, items: list[dict], pieces) -> tuple[list[dict] | None, list[Violation]]:
+    """The items with each piece added in its first place that passes the check; or None, with the
+    rules the first piece without a place breaks in its closest place."""
     for name in pieces:
+        tries = []
         for _, place in placements(name, room["outline"], items):
-            if not check(room, items + place):
+            broken = check(room, items + place)
+            if not broken:
                 items = items + place
                 break
+            tries.append([v for v in broken if v.item == name] or broken)
         else:
-            return None
-    return items
+            return None, min(tries, key=len, default=[Violation(name, "no place to stand")])
+    return items, []
 
 
 def difference(a: dict, order: list[dict]) -> tuple[bool, int, int]:

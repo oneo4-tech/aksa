@@ -20,6 +20,8 @@ from interior_plans import (
     INCH,
     OUTER,
     ROOMS,
+    SHEET_GAP,
+    SOFA_BLOCK,
     pdf_x,
     two_bedroom_dwg,
     two_bedroom_dxf,
@@ -31,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civ
 import interior
 import layout
 import mood
+import portfolio as portfolio_pages
 
 
 @pytest.mark.parametrize("argv", [["read"], ["furnish", "flat", "--variants", "5"]])
@@ -110,6 +113,26 @@ def test_read_takes_the_outline_the_owner_marks(tmp_path):
     assert marked["outline"] == pytest.approx(ROOMS["BEDROOM 2"].outline, abs=1)
 
 
+def test_read_takes_each_mark_for_the_room_of_that_name_nearest_it(tmp_path):
+    """Floors drawn side by side share room names: each --room marks only the room whose label is nearest it."""
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", open_room="BEDROOM 2", sheets=2)
+    shift = (OUTER[2] + SHEET_GAP) * INCH
+    first = ROOMS["BEDROOM 2"].outline
+    second = (first[0] + shift, first[1], first[2] + shift, first[3])
+    flags = [f"BEDROOM 2={','.join(f'{v:.0f}' for v in box)}" for box in (first, second)]
+    assert read(tmp_path, "--sheet", "1", "--sheet", "2", "--room", flags[0], "--room", flags[1]) == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    marked = [room["outline"] for floor in plan["floors"] for room in floor["rooms"] if room["name"] == "BEDROOM 2"]
+    assert marked == [pytest.approx(first, abs=1), pytest.approx(second, abs=1)]
+
+
+def test_read_refuses_a_mark_for_a_room_on_no_picked_sheet(tmp_path, capsys):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", sheets=2, notes=("STORE",))  # STORE on sheet 1 only
+    assert read(tmp_path, "--sheet", "2", "--room", "STORE=1000,1000,2000,2000") == 2
+    err = capsys.readouterr().err
+    assert "STORE" in err and "no picked sheet" in err
+
+
 def test_read_stops_on_several_sheets_and_reads_each_one_picked_as_a_floor(tmp_path, capsys):
     two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", sheets=2)
     assert read(tmp_path) == 3
@@ -176,6 +199,37 @@ def test_read_marks_a_room_without_a_written_size_unverified(tmp_path):
     room = rooms(tmp_path)["BEDROOM 1"]
     assert room["status"] == "unverified" and room["written"] is None
     assert room["outline"] == pytest.approx(ROOMS["BEDROOM 1"].outline, abs=1)
+
+
+def test_read_takes_no_stair_arrow_for_a_room(tmp_path):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", notes=("Up", "Dn", "DOWN"))
+    assert read(tmp_path) == 0
+    assert rooms(tmp_path).keys() == ROOMS.keys()
+
+
+def test_read_takes_no_furniture_symbol_on_a_wall_layer_for_a_wall(tmp_path):
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", sofa_block=True)
+    assert read(tmp_path) == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    x0, y0, x1, y1 = SOFA_BLOCK
+    inside = [
+        s
+        for s in plan["floors"][0]["walls"]
+        if all(x0 - 1 <= x <= x1 + 1 for x in s[::2]) and all(y0 - 1 <= y <= y1 + 1 for y in s[1::2])
+    ]
+    assert inside == []
+
+
+def test_read_takes_no_line_inside_a_room_for_a_window(tmp_path):
+    """A window stands in a wall, outside every room's clear outline; a symbol on the window layer inside a room is none."""
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf", hob=True)
+    assert read(tmp_path) == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    x0, y0, x1, y1 = ROOMS["LIVING"].outline
+    windows = plan["floors"][0]["windows"]
+    assert windows and not [
+        w for w in windows if all(x0 < x < x1 for x in w[::2]) and all(y0 < y < y1 for y in w[1::2])
+    ]
 
 
 def assert_checked(floor: dict) -> None:
@@ -530,6 +584,28 @@ def test_portfolio_writes_each_room_label_inside_its_room(tmp_path):
     assert checked == 3
 
 
+def test_portfolio_fits_each_room_label_in_a_narrow_room_at_1_to_100(tmp_path):
+    """At 1:100 the 5'0" wide toilet cannot hold its label on one line: name, size, and clear size stay inside it."""
+    path = furnished(tmp_path, compound=True)
+    assert portfolio(tmp_path) == 0
+    plan = rooms(tmp_path)
+    # The plan's overall dimension lines: its width runs to the compound wall's end.
+    width, depth = ((OUTER[2] + 600 - OUTER[0]) * INCH, (OUTER[3] - OUTER[1]) * INCH)
+    page = next(page for page in pymupdf.open(path) if "furnished plan" in page.get_text())
+    assert "Scale 1:100" in page.get_text()
+    point = 72 / 25.4 / 100
+    lines = [item for draw in page.get_drawings() for item in draw["items"] if item[0] == "l"]
+    left = min(min(a.x, b.x) for _, a, b in lines if abs(abs(b.x - a.x) - width * point) < 1)
+    top = min(min(a.y, b.y) for _, a, b in lines if abs(abs(b.y - a.y) - depth * point) < 1)
+    for name, room in plan.items():
+        x0, y0, x1, y1 = room["outline"]
+        for text in (name, f"{x1 - x0:.0f} x {y1 - y0:.0f} mm"):
+            found = page.search_for(text)[0]
+            box = ((found.x0 - left) / point, depth - (found.y1 - top) / point)
+            box += ((found.x1 - left) / point, depth - (found.y0 - top) / point)
+            assert x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1, (name, text)
+
+
 def test_portfolio_leaves_out_the_drawings_existing_furniture(tmp_path):
     path = furnished(tmp_path, furniture=True)
     assert portfolio(tmp_path) == 0
@@ -601,6 +677,25 @@ def test_portfolio_has_3d_per_room_and_cutaway(tmp_path):
                 ]
                 [heading] = [w for w in sheet.get_text("words") if w[4] == "3D"]
                 assert fills(sheet, colour, right_of=heading[0]) == len(room["items"]), (variant["name"], room["name"])
+
+
+def test_3d_cuts_walls_low_where_they_hide_a_room_from_the_camera(tmp_path):
+    """The camera looks from the south east: a wall face with a room behind it, such as the outer south wall,
+    is cut at LOW_CUT so the low pieces behind it show; the outer north wall, with none behind it, at WALL_CUT."""
+    two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
+    assert read(tmp_path) == 0
+    floor = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())["floors"][0]
+    faces = portfolio_pages.scene(floor, [], portfolio_pages.bounds(floor), set(), {"floor": "#eeeeee"})
+
+    x0, _, x1, _ = ROOMS["LIVING"].outline
+
+    def top(y: float) -> float:
+        """The highest wall face on the line y, within the living room's middle."""
+        on = [p for p, _ in faces if all(abs(q[1] - y) < 1 and x0 + 500 <= q[0] <= x1 - 500 for q in p)]
+        return max(z for polygon in on for *_, z in polygon)
+
+    assert top(OUTER[1] * INCH) == portfolio_pages.LOW_CUT
+    assert top(OUTER[3] * INCH) == portfolio_pages.WALL_CUT
 
 
 class Images:

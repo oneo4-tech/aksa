@@ -1,5 +1,6 @@
 # Layer names that hold each kind of drawing element, read by scripts/plan.py.
-# Each pattern is a case-insensitive regular expression matched against the whole layer name.
+# Each pattern is a case-insensitive regular expression matched against the whole layer name,
+# or, under furniture, the whole block name.
 # Offices name layers differently: add a pattern here when a drawing's layers are not found.
 walls:     # wall faces, the room boundaries
   - 'w\s*a\s*l\s*l(\s*section)?'
@@ -13,3 +14,10 @@ doors:     # door leaves and swings, openings in the boundary
 fixtures:  # fixed fixtures kept as drawn: WC, basin, kitchen counter
   - 'fixtures?'
   - 'sanitary'
+furniture: # block names of furniture symbols: never walls, windows, or doors, whatever layer they are inserted on
+  - '.*seat.*'
+  - '.*sofa.*'
+  - '.*chair.*'
+  - '.*bed.*'
+  - '.*table.*'
+  - '.*wardrobe.*'

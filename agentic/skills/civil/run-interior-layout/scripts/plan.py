@@ -1,7 +1,7 @@
 """Read a DWG or DXF floor plan, or vector PDF plans, into checked rooms, all in millimetres (#66).
 
 The drawing's walls, windows, doors, and fixtures are found by the layer-name patterns
-in references/layers.yaml. Each room comes from a label with its written clear size, such
+in references/layers.yaml, leaving out blocks named as furniture there. Each room comes from a label with its written clear size, such
 as BEDROOM 1 12'0"X11'0" or the name above the size: parallel rays from the label collect
 the wall candidates on each side, and the written size picks the opposite-wall pair, so a
 bay window or an opening does not leak the outline. A room is checked when its sides and
@@ -44,6 +44,7 @@ RASTER_SHARE = 0.3  # a PDF page whose images cover this share of it, with few l
 RASTER_LINES = 200
 NOTE = re.compile(r"\b1\s*:\s*(\d+)\b")
 DIMENSION = re.compile(r"(\d{3,5})|(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?")  # mm, or feet-inches
+ARROW = re.compile(r"up|dn|down", re.IGNORECASE)  # a stair arrow's note, written like a room name but no room
 SIZE = re.compile(r"(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?\s*[xX×]\s*(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?")
 
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1
@@ -91,13 +92,13 @@ def written_size(text: str) -> tuple[float, float] | None:
 def room_labels(labels: list[tuple[str, float, float, str, float]]) -> list[dict]:
     """The room labels: each with a written size, named by its own text or by the nearest other label
     above it; and, with no written size, each other name in the layer and text height of a sized label
-    (furniture notes on the same layer are written smaller)."""
+    (furniture notes on the same layer are written smaller), apart from stair arrows' Up and Dn."""
     sized = [(text, x, y) for text, x, y, _, _ in labels if written_size(text)]
     styles = {(layer, height) for text, _, _, layer, height in labels if written_size(text)}
     names = [
         (text.strip(), x, y, layer, height)
         for text, x, y, layer, height in labels
-        if not written_size(text) and text.strip()
+        if not written_size(text) and text.strip() and not ARROW.fullmatch(text.strip())
     ]
     rooms, used = [], set()
     for text, x, y in sized:
@@ -178,8 +179,11 @@ def nearest_walls(at: tuple[float, float], segments: list[Segment]) -> Box | Non
     return cx - left, cy - down, cx + right, cy + up
 
 
-def rooms(drawing: Drawing, marks: dict[str, Box]) -> tuple[list[dict], list]:
-    """The checked, unverified, and marked rooms, and the rooms it cannot close."""
+Mark = tuple[str, Box]  # an owner's --room: a room name and its outline
+
+
+def rooms(drawing: Drawing, marks: dict[tuple, Box]) -> tuple[list[dict], list]:
+    """The checked, unverified, and marked rooms, and the rooms it cannot close; marks by (name, label point)."""
     found, open_rooms = [], []
     for label in room_labels(drawing.labels):
         written = written_size(label["written"]) if label["written"] else None
@@ -188,8 +192,9 @@ def rooms(drawing: Drawing, marks: dict[str, Box]) -> tuple[list[dict], list]:
             "written": label["written"],
             "written_mm": [round(v, 1) for v in written] if written else None,
         }
-        if label["name"] in marks:
-            found.append(room | {"outline": list(marks[label["name"]]), "status": "marked", "error_percent": None})
+        if (label["name"], label["at"]) in marks:
+            outline = marks[label["name"], label["at"]]
+            found.append(room | {"outline": list(outline), "status": "marked", "error_percent": None})
             continue
         if not written:
             outline = nearest_walls(label["at"], drawing.boundaries)
@@ -228,12 +233,18 @@ def not_closed(open_rooms) -> str:
     return "\n".join(lines)
 
 
+def distance(box: Box, x: float, y: float) -> float:
+    """From the point to the box, 0 inside it."""
+    x0, y0, x1, y1 = box
+    return math.hypot(max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1))
+
+
 def nearest(boxes: list[Box], x: float, y: float) -> int:
     """The index of the box nearest the point, the smallest of those holding it."""
 
     def key(i):
         x0, y0, x1, y1 = boxes[i]
-        return math.hypot(max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1)), (x1 - x0) * (y1 - y0)
+        return distance(boxes[i], x, y), (x1 - x0) * (y1 - y0)
 
     return min(range(len(boxes)), key=key)
 
@@ -283,7 +294,7 @@ def split(drawing: Drawing) -> list[Drawing]:
     return [part for _, part in sorted(labelled, key=lambda pair: (-pair[0][3], pair[0][0]))]
 
 
-def floors(drawing: Drawing, picks: list[int], marks: dict[str, Box]) -> list[dict]:
+def floors(drawing: Drawing, picks: list[int], marks: list[Mark]) -> list[dict]:
     """A floor per sheet picked, or the only sheet. Raises PlanError, BadInput, or NeedsOwner."""
     if not drawing.walls:
         raise PlanError(
@@ -302,21 +313,40 @@ def floors(drawing: Drawing, picks: list[int], marks: dict[str, Box]) -> list[di
     wrong = [n for n in picks if not 1 <= n <= len(sheets)]
     if wrong:
         raise BadInput(f"--sheet {wrong[0]} is not a sheet of the drawing; it holds sheets 1 to {len(sheets)}")
+    picked = [sheets[number - 1] for number in picks or [1]]
+    on_picked = {label["name"] for sheet in picked for label in room_labels(sheet.labels)}
+    elsewhere = sorted({name for name, _ in marks} - on_picked)
+    if elsewhere:
+        raise BadInput(
+            f"--room {', '.join(elsewhere)}: the room is on no picked sheet; pick its sheet with --sheet, or drop the mark"
+        )
     return checked_floors([({"sheet": number}, sheets[number - 1]) for number in picks or [1]], marks)
 
 
-def checked_floors(sheets: list[tuple[dict, Drawing]], marks: dict[str, Box]) -> list[dict]:
+def marked(sheets: list[Drawing], marks: list[Mark]) -> dict[tuple, Box]:
+    """Each mark by the label it marks: of the rooms named so, the one whose label is nearest the marked outline,
+    so floors that share room names are marked one by one."""
+    labels = [(label["name"], label["at"]) for sheet in sheets for label in room_labels(sheet.labels)]
+    found = {}
+    for name, box in marks:
+        named = [label for label in labels if label[0] == name]
+        found[min(named, key=lambda label: distance(box, *label[1]))] = box
+    return found
+
+
+def checked_floors(sheets: list[tuple[dict, Drawing]], marks: list[Mark]) -> list[dict]:
     """A floor per sheet, each starting from its given keys. Raises NeedsOwner listing every room not closed."""
     found, open_rooms = [], []
+    by_label = marked([sheet for _, sheet in sheets], marks)
     for keys, sheet in sheets:
-        checked, failed = rooms(sheet, marks)
+        checked, failed = rooms(sheet, by_label)
         open_rooms += failed
         found.append(
             keys
             | {
                 "rooms": checked,
                 "walls": [[round(v, 1) for v in s] for s in sheet.walls],
-                "windows": [[round(v, 1) for v in s] for s in sheet.windows],
+                "windows": [[round(v, 1) for v in s] for s in in_walls(sheet.windows, checked)],
                 "doors": sheet.doors,
                 "fixtures": [[round(v, 1) for v in box] for box in sheet.fixtures],
                 "dimensions": sheet.dimensions,
@@ -327,10 +357,20 @@ def checked_floors(sheets: list[tuple[dict, Drawing]], marks: dict[str, Box]) ->
     return found
 
 
-def unknown_marks(marks: dict[str, Box], labels: list) -> None:
+def in_walls(windows: list[Segment], found: list[dict]) -> list[Segment]:
+    """The windows that stand in a wall: a line wholly inside a room's outline is a symbol a drafter drew on
+    the window layer, such as a hob or a cushion, and no window."""
+
+    def within(segment, box) -> bool:
+        return all(box[0] < x < box[2] for x in segment[::2]) and all(box[1] < y < box[3] for y in segment[1::2])
+
+    return [s for s in windows if not any(within(s, room["outline"]) for room in found)]
+
+
+def unknown_marks(marks: list[Mark], labels: list) -> None:
     """Raises BadInput when a --room names no room of the drawing."""
     names = {label["name"] for label in room_labels(labels)}
-    unknown = sorted(set(marks) - names)
+    unknown = sorted({name for name, _ in marks} - names)
     if unknown:
         raise BadInput(
             f"--room names no room of the drawing: {', '.join(unknown)}; its rooms are {', '.join(sorted(names))}"
@@ -475,13 +515,16 @@ def input_files(workspace: Path) -> list[Path]:
     return found
 
 
-def flatten(entities, layer: str | None = None, depth: int = 0):
-    """Entities with their effective layer, block references expanded; layer 0 in a block takes its reference's layer."""
+def flatten(entities, furniture: re.Pattern, layer: str | None = None, depth: int = 0):
+    """Entities with their effective layer, block references expanded but furniture symbols left out (a sofa
+    block is often inserted on the wall layer); layer 0 in a block takes its reference's layer."""
     for entity in entities:
         own = entity.dxf.get("layer", "0")
         effective = layer if layer and own == "0" else own
+        if entity.dxftype() == "INSERT" and furniture.fullmatch(entity.dxf.name):
+            continue
         if entity.dxftype() == "INSERT" and depth < 8:
-            yield from flatten(entity.virtual_entities(), effective, depth + 1)
+            yield from flatten(entity.virtual_entities(), furniture, effective, depth + 1)
         else:
             yield entity, effective
 
@@ -504,7 +547,7 @@ def elements(doc, scale: float) -> Drawing:
     drawing = Drawing()
     msp = doc.modelspace()
     drawing.layers = sorted({entity.dxf.get("layer", "0") for entity in msp})
-    for entity, layer in flatten(msp):
+    for entity, layer in flatten(msp, kinds["furniture"]):
         if kinds["walls"].fullmatch(layer):
             drawing.walls += segments(entity, scale)
         elif kinds["windows"].fullmatch(layer):
@@ -618,7 +661,7 @@ def faces(box: Box) -> list[Segment]:
     return [(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)]
 
 
-def read_pdfs(paths: list[Path], picks: list[int], marks: dict[str, Box], calibrate) -> list[dict]:
+def read_pdfs(paths: list[Path], picks: list[int], marks: list[Mark], calibrate) -> list[dict]:
     """A floor per page of the PDFs, in name and page order."""
     if picks:
         raise BadInput("--sheet picks a sheet of a DWG or DXF drawing; each PDF page is read as a floor")
@@ -648,7 +691,7 @@ def read_pdfs(paths: list[Path], picks: list[int], marks: dict[str, Box], calibr
 
 
 def read(
-    workspace: Path, picks: list[int], marks: dict[str, Box], calibrate: tuple[float, float, float] | None = None
+    workspace: Path, picks: list[int], marks: list[Mark], calibrate: tuple[float, float, float] | None = None
 ) -> dict:
     """The plan of the workspace's drawing: a floor per sheet picked, or per PDF page, with the owner's
     marked outlines and, for PDFs, the owner's --calibrate span.

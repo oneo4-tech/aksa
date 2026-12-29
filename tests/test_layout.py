@@ -63,6 +63,50 @@ def test_check_reports_each_rule(room, extra, broken):
     assert all(v.item and v.rule for v in violations)
 
 
+def test_check_lets_a_piece_lower_than_the_sill_stand_under_a_window():
+    """The window sill zone keeps tall pieces away from a window; a dresser below the sill may stand under it."""
+    assert layout.check(ROOM, [WARDROBE, item("dresser", "storage", [500, 3050, 1500, 3500], "N")]) == []
+
+
+def test_check_starts_the_walkway_at_a_door_that_swings_out_of_the_room():
+    """A door in the room's 230 mm east wall swings into the next room; the walkway starts just inside it."""
+    room = {"name": "FAMILY ROOM", "outline": [0, 0, 4572, 3962], "walls": [], "windows": [], "fixtures": []}
+    room["doors"] = [{"centre": [4852, 1000], "radius": 811, "angles": [0, 90]}]
+    assert layout.check(room, [item("three-seat sofa", "seating", [0, 981, 850, 2981], "W")]) == []
+
+
+def test_check_starts_no_walkway_at_a_door_behind_the_rooms_wall():
+    """A door beyond the room's unbroken east wall, swinging into the next room, is no entry to this room:
+    the dresser, cut off from the room's own door by the wardrobe, has no walkway."""
+    walls = [[0, 0, 4000, 0], [4000, 0, 4000, 3000], [4000, 3000, 0, 3000], [0, 3000, 0, 2300], [0, 1500, 0, 0]]
+    room = {"name": "BEDROOM", "outline": [0, 0, 4000, 3000], "walls": walls, "windows": [], "fixtures": []}
+    own = {"centre": [-230, 1500], "radius": 800, "angles": [90, 180]}
+    neighbour = {"centre": [4230, 1500], "radius": 800, "angles": [0, 90]}
+    items = [
+        item("wardrobe", "storage", [1800, 0, 2400, 3000], None),
+        item("dresser", "storage", [3500, 1000, 4000, 1500], "E"),
+    ]
+    assert ("dresser", "900 mm walkway") in [
+        (v.item, v.rule) for v in layout.check(room | {"doors": [own, neighbour]}, items)
+    ]
+
+
+def test_check_starts_the_walkway_from_the_largest_free_area_when_the_only_door_is_behind_a_wall():
+    """The room is entered through an opening with no door drawn; the only door near it stands beyond its
+    unbroken east wall, so the walkway starts from the largest free area, as with no door at all."""
+    walls = [[0, 0, 4572, 0], [4572, 0, 4572, 3962], [0, 3962, 0, 0]]
+    room = {"name": "FAMILY ROOM", "outline": [0, 0, 4572, 3962], "walls": walls, "windows": [], "fixtures": []}
+    room["doors"] = [{"centre": [4852, 2134], "radius": 811, "angles": [0, 90]}]
+    assert layout.check(room, [item("three-seat sofa", "seating", [0, 981, 850, 2981], "W")]) == []
+
+
+def test_check_keeps_a_door_its_furniture_blocks_as_the_rooms_entry():
+    """A piece across the room just inside its door leaves no walkway from it: the wardrobe beyond has none,
+    and the walkway does not fall back to the largest free area."""
+    bar = item("sideboard", "storage", [0, 600, 5000, 1000], None)
+    assert ("wardrobe", "900 mm walkway") in [(v.item, v.rule) for v in layout.check(ROOM, [WARDROBE, bar])]
+
+
 def test_check_starts_the_walkway_from_the_largest_free_area_when_no_door_reaches_the_room():
     # The floor's only door is in another room, 15 m away: this room's own door is not drawn.
     room = {"name": "BEDROOM", "outline": OUTLINE, "walls": [], "windows": [], "fixtures": []}
@@ -131,3 +175,10 @@ def test_arrangements_face_the_sofa_to_the_tv_unit_only_with_a_walkway_to_it(dep
         pieces = {i["name"]: i for i in arrangement["items"]}
         assert layout.OPPOSITE[pieces["three-seat sofa"]["against"]] == pieces["tv unit"]["against"]
         assert layout.gap(pieces["coffee table"]["box"], pieces["tv unit"]["box"]) >= layout.WALKWAY
+
+
+def test_arrangements_name_the_piece_and_rule_when_the_anchor_fits_but_its_group_does_not():
+    # 2300 mm deep: the sofa fits on its own, but no tv unit keeps its walkway past the coffee table.
+    found, closest = layout.arrangements(shallow(2300), "living")
+    assert found == []
+    assert closest and all(v.item in ("tv unit", "coffee table") and v.rule for v in closest)

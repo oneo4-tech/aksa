@@ -47,6 +47,7 @@ ROOMS = {
 DOORS = [(100, 153, 136, 162), (210, 153, 246, 162), (315, 153, 345, 162), (189, 60, 198, 96), (40, 0, 76, 9)]
 WINDOWS = [(0, 200, 9, 248), (200, 294, 248, 303), (0, 50, 9, 98), (363, 60, 372, 108), (320, 294, 344, 303)]
 FIXTURES = [(306, 260, 326, 290), (340, 270, 360, 290), (210, 9, 363, 33)]  # WC, basin, kitchen counter
+SOFA_BLOCK = (1500, 2500, 3500, 3200)  # mm: an existing sofa symbol in the living room
 DIMENSIONS = [(ROOMS[name].box[2] - ROOMS[name].box[0]) * INCH for name in ("BEDROOM 1", "LIVING")]  # mm, as drawn
 
 
@@ -79,10 +80,19 @@ def two_bedroom_dxf(
     rename: dict[str, str] | None = None,
     title: str | None = None,
     furniture: bool = False,
+    notes: tuple[str, ...] = (),
+    sofa_block: bool = False,
+    hob: bool = False,
+    compound: bool = False,
 ) -> Path:
     """Write the plan; units 'mm' or 'in'; open_room leaves that room's right wall face out; unsized
     rooms are labelled by name only; rename moves the entities of a layer to another layer name; title is a name-only label below the plan;
-    furniture adds a 1234.5 mm line in the living room on layer FURNITURE, as drawings keep existing furniture."""
+    furniture adds a 1234.5 mm line in the living room on layer FURNITURE, as drawings keep existing furniture;
+    notes writes each text, such as a stair arrow's Up, in the living room in the room labels' layer and height;
+    sofa_block inserts a sofa symbol, a block named 3 seat drawn on layer 0, on layer WALL at SOFA_BLOCK, as
+    drawings keep existing furniture on the wall layer; hob draws a cross at SOFA_BLOCK on layer WINDOW, as a
+    drafter may draw a symbol on the window layer; compound draws a 15 m compound wall running east from the outer
+    wall's corner, so the plan is drawn at 1:100."""
     doc = ezdxf.new(units=ezdxf.units.MM if units == "mm" else ezdxf.units.IN, setup=True)
     msp = doc.modelspace()
     for layer in ("WALL", "DOOR", "WINDOW", "FIXTURE", "DIM", "TEXT"):
@@ -96,6 +106,23 @@ def two_bedroom_dxf(
         doc.layers.add("FURNITURE")
         mm = scale / INCH
         msp.add_line((1000 * mm, 1000 * mm), (2234.5 * mm, 1000 * mm), dxfattribs={"layer": "FURNITURE"})
+    for number, note in enumerate(notes):
+        msp.add_text(
+            note,
+            height=150 * scale / INCH,
+            dxfattribs={"layer": "TEXT", "insert": (150 * scale, (40 + 30 * number) * scale)},
+        )
+    if sofa_block:
+        sofa = doc.blocks.new("3 seat")
+        x0, y0, x1, y1 = (v / INCH * scale for v in SOFA_BLOCK)
+        sofa.add_lwpolyline([(0, 0), (x1 - x0, 0), (x1 - x0, y1 - y0), (0, y1 - y0)], close=True)
+        msp.add_blockref("3 seat", (x0, y0), dxfattribs={"layer": "WALL"})
+    if compound:
+        msp.add_line((OUTER[2] * scale, 0), ((OUTER[2] + 600) * scale, 0), dxfattribs={"layer": "WALL"})
+    if hob:
+        x0, y0, x1, y1 = (v / INCH * scale for v in SOFA_BLOCK)
+        msp.add_line((x0, y0), (x1, y1), dxfattribs={"layer": "WINDOW"})
+        msp.add_line((x0, y1), (x1, y0), dxfattribs={"layer": "WINDOW"})
     if title:
         msp.add_text(title, height=150 * scale / INCH, dxfattribs={"layer": "TEXT", "insert": (0, -60 * scale)})
     for entity in msp:
