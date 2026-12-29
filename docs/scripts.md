@@ -23,7 +23,7 @@ Deterministic operations in `agentic/scripts/`. All have tests in `tests/`.
 | `thumbnail.py` (skill `design-thumbnail`) | Compose a video's thumbnail, or up to 3 candidates and their contact sheet, from a layout template with the exact challenge text, around cached, text-free Gemini art or none | `CHANNEL N --text [--text ...] [--subject] [--layout] [--code --mark --marker --chip] [--candidates] [--new-art]`, or `--pick K` |
 | `branding.py` (skill `brand-channel`) | Generate the channel's avatar, banner, watermark, and wordmarks from the logo spec geometry and palette, as SVG and PNG | `CHANNEL` |
 | `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, approve its lyrics, render it with Lyria 4, and refine a version with Lyria 4 edits | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]`, `lyrics CHANNEL N [--approve]`, `render CHANNEL N`, `edit CHANNEL N --from v<k> --kind section\|stem\|extend --note TEXT` |
-| `visual.py` (skill `make-track-video`) | Generate a music channel track's 1920x1080 background art with Gemini on the owner's yes, cached by prompt | `art CHANNEL N [--approve]` |
+| `visual.py` (skill `make-track-video`) | Generate a music channel track's 1920x1080 background art with Gemini on the owner's yes, cached by prompt; render the track's audio-reactive video | `art CHANNEL N [--approve]`, `video CHANNEL N --version V<K> --title TITLE` |
 | `check_pr_review.py` | CI gate: verify `review-component` in PR body | — |
 | `new_worktree.py` | Create git worktree with links + vendor folders | `<branch>` |
 
@@ -308,7 +308,14 @@ Exit codes: 0 written, 1 a Gemini or file error or the key missing, 2 bad input 
 uv run --env-file .env agentic/skills/content/make-track-video/scripts/visual.py art musiclab 120 --approve
 ```
 
-Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief), 3 refused (a blocked name, a new image without `--approve`), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media test (`tests/test_visual_media.py`, marker `media`) runs the real ffmpeg on a 1376x768 image and checks 1920x1080.
+`video` is local and makes no request. ffmpeg decodes `videos/<n>/versions/v<k>.wav` to mono at 22,050 Hz; `bands()` gives each frame at 30 fps its low (below 150 Hz), mid, and high (above 2 kHz) band energies, the RMS of each band split by one-pole low-pass filters, each normalised by its loudest frame to 0 to 1, written to `videos/<n>/bands.json` (`version`, `fps`, `frames`). The system Chrome, with render-video's settings, steps `references/visualizer.html` frame by frame: `art/background.png` full-bleed under a palette shade, a ring of mirrored bars (low at the bottom to high at the top, fast attack and slow release) around a violet glow pulsing with the low band, the `--title` in `name` warm white, and the channel name in the `suffix` colour, Space Grotesk embedded (render-video's fonts, `RENDER_FONTS`). Each frame goes as a JPEG straight into ffmpeg, so no frames are stored, which encodes H.264 (CRF 18) and muxes the WAV as AAC 384 kb/s 48 kHz into `videos/<n>/render/final.mp4`, 1920x1080, for the full track; a failed run leaves no `final.mp4`. `render/video.json` records the report and the time, so the hand-over uses the same title. A title over `title_max` or naming a `blocked_names` entry or a banned phrase is refused. A 4:12 track (7,576 frames) took about 8.6 minutes on the 8 GB machine, under 1.3 GB at its peak (ffmpeg).
+
+```bash
+# Prints JSON (file, version, title, width, height, fps, frames, seconds)
+uv run agentic/skills/content/make-track-video/scripts/visual.py video musiclab 120 --version v2 --title "Night Drive"
+```
+
+Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief, no such version or background, an empty title), 3 refused (a blocked name, a new image without `--approve`, a title too long or naming a banned phrase), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media tests (`tests/test_visual_media.py`, marker `media`) run the real ffmpeg on a 1376x768 image and check 1920x1080, and render a 3-second fixture track in Chrome and check a 1920x1080 MP4 of its length with audio whose loud frame differs from a silent one.
 
 ---
 

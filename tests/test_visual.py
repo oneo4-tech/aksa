@@ -3,6 +3,7 @@ a fake Gemini image call, and a fake ffmpeg."""
 
 import base64
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -174,3 +175,99 @@ def test_art_without_a_brief_is_bad_input(tmp_path, capsys, key):
 def test_art_on_a_video_channel_is_bad_input(tmp_path, capsys, key):
     folder(tmp_path, config=edited(MUSIC, "kind", "video"))
     assert art(tmp_path, capsys, "--approve")[0] == 2
+
+
+def kick_track(bpm=122, beats=8, rate=22050):
+    """A kick-only signal: a decaying 120 to 45 Hz sine sweep on each beat; its samples and beat times."""
+    step, length = 60 / bpm, 0.25
+    times = [k * step for k in range(beats)]
+    samples = [0.0] * round((times[-1] + step) * rate)
+    for at in times:
+        phase, start = 0.0, round(at * rate)
+        for i in range(round(length * rate)):
+            t = i / rate
+            phase += 2 * math.pi * (45 + 75 * math.exp(-t / 0.03)) / rate
+            samples[start + i] = 0.9 * math.sin(phase) * math.exp(-t / 0.06)
+    return samples, rate, times
+
+
+def test_a_122_bpm_kick_peaks_in_the_low_band_on_each_beat_frame():
+    samples, rate, times = kick_track()
+    fps = 30
+    frames = visual.bands(samples, rate, fps)
+    assert len(frames) == math.ceil(len(samples) * fps / rate)
+    assert all(0 <= value <= 1 for frame in frames for value in frame)
+    low = [frame[0] for frame in frames]
+    for at, after in zip(times, times[1:] + [len(samples) / rate], strict=True):
+        beat, nxt = math.floor(at * fps), math.floor(after * fps)
+        between = low[beat:nxt]
+        peak = beat + between.index(max(between))
+        # The kick starts inside its beat frame; the frame holding most of its attack is that one or the next.
+        assert peak - beat <= 1, (at, peak, beat)
+        assert low[peak] >= 0.8
+        assert low[nxt - 1] < 0.2  # quiet again before the next beat
+
+
+def test_silence_gives_zero_bands():
+    assert visual.bands([0.0] * 2205, 22050, 30) == [[0.0, 0.0, 0.0]] * 3
+
+
+def video(root, capsys, *flags, title="Night Drive", version="v1"):
+    """visual.py video with ffmpeg and Chrome faked: one second of silence, and a film call that writes a file."""
+    filmed = []
+
+    def film(html, frames, wav, out):
+        filmed.append((html, frames, wav))
+        out.write_bytes(b"mp4")
+
+    argv = ["video", "example", str(TRACK), "--version", version, "--title", title, *flags]
+    code = visual.main(argv, root=root, decode=lambda wav: [0.0] * visual.RATE, film=film)
+    out, err = capsys.readouterr()
+    return code, out, err, filmed
+
+
+@pytest.fixture
+def rendered(track, monkeypatch):
+    """The track with a version and a background to show, and the font faked (CI has none)."""
+    monkeypatch.setattr(visual.render, "read_fonts", lambda: {visual.FONT: b"font"})
+    (track / "versions").mkdir()
+    (track / "versions" / "v1.wav").write_bytes(b"wav")
+    (track / "art").mkdir()
+    (track / "art" / "background.png").write_bytes(png_of(1920, 1080))
+    return track
+
+
+def test_video_fills_the_visualizer_with_the_title_channel_palette_and_bands(tmp_path, rendered, capsys):
+    code, out, err, [(html, frames, wav)] = video(tmp_path, capsys)
+    assert code == 0, err
+    assert frames == visual.FPS and wav == rendered / "versions" / "v1.wav"
+    assert "Night Drive" in html and MUSIC["name"] in html and MUSIC["palette"]["suffix"] in html
+    assert "/*{{" not in html
+    assert json.loads((rendered / "bands.json").read_text()) == {"version": "v1", "fps": 30, "frames": [[0, 0, 0]] * 30}
+    assert (rendered / "render" / "final.mp4").read_bytes() == b"mp4"
+    report = json.loads(out)
+    assert report["file"] == f"videos/{TRACK}/render/final.mp4" and report["seconds"] == 1.0
+    assert json.loads((rendered / "render" / "video.json").read_text())["title"] == "Night Drive"
+
+
+def test_a_title_closing_the_script_element_stays_text(tmp_path, rendered, capsys):
+    _, _, _, [(html, _, _)] = video(tmp_path, capsys, title="</script> & <b>")
+    assert "</script> &" not in html
+
+
+@pytest.mark.parametrize(
+    ("version", "missing", "message"),
+    [("1", None, "v<K>"), ("v2", None, "v2.wav"), ("v1", "art/background.png", "visual.py art")],
+)
+def test_video_without_its_version_or_background_is_bad_input(tmp_path, rendered, capsys, version, missing, message):
+    if missing:
+        (rendered / missing).unlink()
+    code, _, err, filmed = video(tmp_path, capsys, version=version)
+    assert code == 2 and message in err and filmed == []
+
+
+@pytest.mark.parametrize("title", ["x" * 71, "Night Drive (Example Artist edit)", "A banger"])
+def test_a_title_too_long_or_naming_a_blocked_name_or_banned_phrase_is_refused(tmp_path, rendered, capsys, title):
+    code, _, err, filmed = video(tmp_path, capsys, title=title)
+    assert code == 3 and "title" in err and filmed == []
+    assert not (rendered / "render").exists()
