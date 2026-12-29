@@ -18,7 +18,7 @@ description: Use at a video's packaging stage, from youtube-producer, when the o
 
 1. **Check the stage:** `C status <n> --channel <channel>` must show stage `packaging`, with its `type`; else stop and report the stage. Recording the published link (step 6) works at any later stage.
 2. **Write `W/videos/<n>/metadata.json`** under `Metadata` and `Writing rules`:
-   - `title`: challenge style, such as "Spot the Bug: This AI Test Passes and Tests Nothing", at most `title_max` characters, answering the script's promise; start from `script.json` `title`.
+   - `title`: challenge style, such as "Spot the Bug: This AI Test Passes and Tests Nothing", at most `title_max` characters, answering the script's promise; start from `script.json` `title` and the idea card's `title_options` (`W/videos/<n>/idea-card.json`, when present), keeping the tester's view: the title names or implies what the tester does (checks, doubts, finds, asks), never the tool's or vendor's side (owner, #111 gate 1).
    - `hook`: the description's first line, one sentence saying the problem the video shows.
    - `about`: two to four sentences after the hook: what the video covers, how (the challenge, the demo, the concepts), and who it is for (the intro's roles), in plain words a searcher understands.
    - `takeaways`: three to five lines, each what the viewer will know or can do after watching, such as "How to prove a test can fail by breaking the code on purpose"; the kit scene's takeaways and the learning outcome are a start, and the last line can name the AI kit.
