@@ -34,6 +34,31 @@ import interior
 import layout
 import mood
 import portfolio as portfolio_pages
+import render3d
+
+RUN_BLENDER = render3d.run_blender  # the real one, for the test that hides Blender
+
+
+class Blender:
+    """A stand-in for render3d.run_blender: records each scene and writes a small PNG in place of its render."""
+
+    def __init__(self):
+        self.scenes = []
+
+    def __call__(self, description: Path, png: Path) -> None:
+        self.scenes.append(json.loads(description.read_text()))
+        matplotlib.image.imsave(png, np.full((30, 40, 3), 0.8))
+
+
+@pytest.fixture(autouse=True)
+def blender(request, monkeypatch) -> Blender | None:
+    """Outside the media tests Blender is stood in for, so the portfolio tests stay fast; they render the
+    real scene descriptions, and the media tests render them in Blender."""
+    if request.node.get_closest_marker("media"):
+        return None
+    fake = Blender()
+    monkeypatch.setattr(render3d, "run_blender", fake)
+    return fake
 
 
 @pytest.mark.parametrize("argv", [["read"], ["furnish", "flat", "--variants", "5"]])
@@ -668,56 +693,93 @@ def test_portfolio_cover_keeps_each_variants_palette_above_the_next_heading(colo
             assert all(box.y1 <= heading[1] for box in boxes), (colour, after["name"])
 
 
-def fills(page, colour: str, right_of: float = 0) -> int:
-    """How many shapes on page are filled exactly in colour, '#rrggbb', left edge at or past x right_of points."""
-    rgb = tuple(int(colour[k : k + 2], 16) / 255 for k in (1, 3, 5))
-    return sum(
-        1
-        for path in page.get_drawings()
-        if path.get("fill") and path["fill"] == pytest.approx(rgb, abs=0.003) and path["rect"].x0 >= right_of
-    )
+def scenes(root: Path) -> dict[str, tuple[dict, list[str]]]:
+    """Each rendered scene description in work/3d/ by its title, with the objects Blender built from it."""
+    found = {}
+    for path in (root / ".projects/civil/flat/work/3d").glob("*.json"):
+        if not path.name.endswith(".objects.json"):
+            scene = json.loads(path.read_text())
+            found[scene["title"]] = (scene, json.loads(path.with_suffix(".objects.json").read_text()))
+    return found
 
 
 @pytest.mark.media
-def test_portfolio_has_3d_per_room_and_cutaway(tmp_path):
-    """Every piece of layouts.json shows as one top face in its furniture colour: once in its room
-    sheet's 3D view, right of that view's heading, and once in its floor's cutaway."""
-    path = furnished(tmp_path, 3)
+def test_portfolio_has_blender_3d_per_room_and_cutaway(tmp_path):
+    """Per variant, each furnished room's sheet and each floor's cutaway shows one Blender render, of the
+    scene holding that room's or floor's layouts.json pieces at their boxes, each built in Blender as its
+    typed parts."""
+    path = furnished(tmp_path, 2)
     assert portfolio(tmp_path) == 0
     doc = pymupdf.open(path)
     pages = [" ".join(text_rows(page)) for page in doc]
+    rendered = scenes(tmp_path)
+
+    def shows(kind: str, title: str, items: list[dict]) -> None:
+        [page] = [p for p, text in zip(doc, pages) if sheets([text], variant["name"], kind)]
+        [image] = page.get_image_info()
+        assert (image["width"], image["height"]) == render3d.RESOLUTION, title
+        scene, objects = rendered[title]
+        assert [(p["name"], p["box"]) for p in scene["pieces"]] == [(i["name"], i["box"]) for i in items], title
+        expected = [f"{k} {p['name']}: {part['part']}" for k, p in enumerate(scene["pieces"]) for part in p["parts"]]
+        assert sorted(o for o in objects if o[0].isdigit()) == sorted(expected), title
+
     for variant in layouts(tmp_path)["variants"]:
-        colour = variant["style"]["colours"]["furniture"]
         for number, floor in enumerate(variant["floors"], 1):
-            [cutaway] = [
-                p for p, text in zip(doc, pages) if sheets([text], variant["name"], f"cutaway, Floor {number}")
-            ]
-            assert fills(cutaway, colour) == sum(len(room["items"]) for room in floor["rooms"]), variant["name"]
+            items = [item for room in floor["rooms"] for item in room["items"]]
+            shows(f"cutaway, Floor {number}", f"{variant['name']}, Floor {number}, cutaway", items)
             for room in floor["rooms"]:
-                [sheet] = [
-                    p for p, text in zip(doc, pages) if sheets([text], variant["name"], f"room sheet, {room['name']}")
-                ]
-                [heading] = [w for w in sheet.get_text("words") if w[4] == "3D"]
-                assert fills(sheet, colour, right_of=heading[0]) == len(room["items"]), (variant["name"], room["name"])
+                shows(
+                    f"room sheet, {room['name']}", f"{variant['name']}, Floor {number}, {room['name']}", room["items"]
+                )
+    assert len(rendered) == 2 * (1 + 3)
+
+
+def test_portfolio_reuses_each_unchanged_3d_view(blender, tmp_path, capsys):
+    furnished(tmp_path)
+    capsys.readouterr()
+    assert portfolio(tmp_path) == 0
+    assert "8 rendered in Blender" in capsys.readouterr().out and len(blender.scenes) == 8
+    assert portfolio(tmp_path) == 0
+    assert "0 rendered in Blender" in (out := capsys.readouterr().out) and "8 reused" in out
+    assert len(blender.scenes) == 8
+
+
+def test_portfolio_fails_clearly_without_blender(tmp_path, monkeypatch, capsys):
+    furnished(tmp_path)
+    monkeypatch.setattr(render3d, "run_blender", RUN_BLENDER)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-blender-here"))
+    capsys.readouterr()
+    assert portfolio(tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "Blender" in err and "brew install --cask blender" in err
+    assert not (tmp_path / ".projects/civil/flat/portfolio.pdf").exists()
 
 
 def test_3d_cuts_walls_low_where_they_hide_a_room_from_the_camera(tmp_path):
-    """The camera looks from the south east: a wall face with a room behind it, such as the outer south wall,
-    is cut at LOW_CUT so the low pieces behind it show; the outer north wall, with none behind it, at WALL_CUT."""
+    """The camera looks from the south east: a wall with a shown room behind it, such as the outer south
+    wall, is cut LOW so the furniture behind it shows; the outer north wall, with none behind it, stands FULL."""
     two_bedroom_dxf(project(tmp_path) / "input/plan.dxf")
     assert read(tmp_path) == 0
     floor = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())["floors"][0]
-    faces = portfolio_pages.scene(floor, [], portfolio_pages.bounds(floor), set(), {"floor": "#eeeeee"})
-
+    shown = [room["name"] for room in floor["rooms"]]
+    walls = render3d.scene(
+        floor, [], portfolio_pages.bounds(floor), shown, {"furniture": "#c9a77c", "accent": "#b08d57"}
+    )["walls"]
     x0, _, x1, _ = ROOMS["LIVING"].outline
 
     def top(y: float) -> float:
-        """The highest wall face on the line y, within the living room's middle."""
-        on = [p for p, _ in faces if all(abs(q[1] - y) < 1 and x0 + 500 <= q[0] <= x1 - 500 for q in p)]
-        return max(z for polygon in on for *_, z in polygon)
+        """The highest wall on the line y, within the living room's middle."""
+        return max(
+            w["z"][1]
+            for w in walls
+            if abs(w["line"][1] - y) < 1
+            and abs(w["line"][3] - y) < 1
+            and min(w["line"][0], w["line"][2]) < x1 - 500
+            and max(w["line"][0], w["line"][2]) > x0 + 500
+        )
 
-    assert top(OUTER[1] * INCH) == portfolio_pages.LOW_CUT
-    assert top(OUTER[3] * INCH) == portfolio_pages.WALL_CUT
+    assert top(OUTER[1] * INCH) == render3d.LOW
+    assert top(OUTER[3] * INCH) == render3d.FULL
 
 
 class Images:

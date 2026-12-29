@@ -24,9 +24,11 @@ mood: AI photoreal mood images, one per furnished room per variant, into work/mo
 their cost (about USD 0.07 each) and requests nothing; only --yes, the owner's yes for this run,
 requests them, with GEMINI_API_KEY from .env. Images already made from the same prompt are kept.
 portfolio: portfolio.pdf from work/plan.json and work/layouts.json (scripts/portfolio.py): a
-cover, then per variant the furnished plan of each floor to a stated scale with its geometric 3D
-cutaway, a sheet per furnished room with its 3D view, the furniture schedule, and a page per
-current mood image in work/mood/, captioned illustrative.
+cover, then per variant the furnished plan of each floor to a stated scale with its 3D cutaway, a
+sheet per furnished room with its 3D view, the furniture schedule, and a page per current mood
+image in work/mood/, captioned illustrative. The 3D views are rendered in Blender
+(scripts/render3d.py), each piece modelled by its type, about 30 s each, into work/3d/, where an
+unchanged view is reused; without Blender it exits 1 naming `brew install --cask blender`.
 
 Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs
 the owner (what, and the flag that answers it).
@@ -42,6 +44,7 @@ import layout
 import mood
 import plan
 import portfolio
+import render3d
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 PROJECT = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
@@ -178,9 +181,10 @@ def make_portfolio(workspace: Path, args: argparse.Namespace) -> str:
     """Write portfolio.pdf and return a summary of it."""
     drawing, layouts = furnished(workspace)
     moods = mood.current(drawing, layouts, workspace / "work" / "mood")
-    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, moods)
+    views, rendered = render3d.views(drawing, layouts, workspace / "work" / "3d")
+    pages = portfolio.write(drawing, layouts, workspace / "portfolio.pdf", args.project, views, moods)
     summary = f"wrote portfolio.pdf: {len(layouts['variants'])} variants, {pages} pages"
-    return summary + (f", {len(moods)} mood images" if moods else "")
+    return rendered + "\n" + summary + (f", {len(moods)} mood images" if moods else "")
 
 
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
