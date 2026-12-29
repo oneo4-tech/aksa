@@ -17,12 +17,14 @@ description: Use for a channel's weekly backlog scan, or at a video's idea stage
 
 ## Procedure
 
-1. **Read the strategy:** `references/strategy.md` (sources, the tester's mindset lens with its fair-claim, example, and distinctness rules, and the scoring guide).
+1. **Read the strategy:** `references/strategy.md` (sources, the tester's mindset lens with its tester's view, fair-claim, example, and distinctness rules, and the scoring guide).
 2. **Gather ideas.**
    - Weekly mode: scan each source stream for changes since the last scan (the newest folder under `W/research/ideas/`), and list the channel's videos with `C status --channel <channel>` so no idea repeats one. Keep up to 5 ideas that pass the tester's mindset lens.
    - Single-issue mode: `C status <n> --channel <channel>` must show stage `idea`, else stop and report it; read the issue's Brief with `gh issue view <n> --json title,body`. The idea is that brief.
 3. **Write each idea card** as JSON, the fields in `scripts/competition.py`: weekly to `W/research/ideas/<YYYY-Www>/<slug>.json`, single-issue to `W/videos/<n>/idea-card.json`.
    - `title` challenge style within `title_max`, following `Metadata`; `claim`, `tester_question`, `proof`, and `hook` worded per `Writing rules`; `format` `long-form` or `short`, per `Shorts`.
+   - **From the tester's view** (owner, #111 gate 1): the `claim`, `tester_question`, `proof`, `title`, and each title option name or imply what the tester does (checks, doubts, finds, asks), never the builder's, vendor's, or tool's side, such as "The AI Judge Gave It 5/5. A Tester Found the Skipped Step." rather than "How LLM Judges Score Agents".
+   - `title_options`: 2 or 3 titles within `title_max`, `title` among them as the recommended one; `thumbnail`: the `layout` `design-thumbnail` would pick (its step 2), `texts` 1 to 3 options of 2 to 4 words putting the tester's challenge or question to the viewer, the first recommended, and optional `art`, the subject of a paid art candidate. Packaging and the thumbnail start from them.
    - `concept` names the tester's mindset idea and `example` the example's domain, each clearly different from every past video's (`W/videos/*/idea-card.json`); `sources` link the primary source of every claim on the card; a war story without real field notes says so in `risks`.
    - `query` is the search a viewer would type; `anchors` are term groups that every relevant video must match, such as `[["playwright"], ["agent", "healer"]]`.
    - Scores per the scoring guide.
@@ -47,6 +49,6 @@ Weekly: the ranked cards with scores and closest videos, and the issue number of
 ## Done when
 
 - Every card passed `S` with exit 0 and has its Markdown beside it.
-- Every card follows the tester's mindset lens of `references/strategy.md`, and each past video its Markdown lists was changed away from or is justified in `risks`.
+- Every card follows the tester's mindset lens of `references/strategy.md`, is framed from the tester's view, carries its title options and thumbnail recommendation, and each past video its Markdown lists was changed away from or is justified in `risks`.
 - Weekly: each filed video has its issue number reported; single-issue: the `YouTube: idea card` comment is on the issue.
 - No query was searched twice that day: each one has a single cache file under `W/research/competition-cache/`.
