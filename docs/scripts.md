@@ -327,7 +327,7 @@ Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error
 
 ### interior.py (`run-interior-layout`)
 
-The skill's only command line, one subcommand per step on the workspace `.projects/civil/<project>/` (`input/`, `work/`, `portfolio.pdf`): `read` (the DWG or DXF into `work/plan.json` in mm, rooms checked against their written sizes within 1%, a DWG through LibreDWG's `dwg2dxf`; `--sheet N`, repeatable, `--room NAME=x0,y0,x1,y1`, `--calibrate a,b=MM`), `furnish` (checked variants into `work/layouts.json`; `--variants 2|3`), `mood` (AI mood images, requested only with `--yes`), and `portfolio` (the PDF). Reading PDFs, `furnish`, `mood`, and `portfolio` are not built yet: each exits 1 saying so (#66).
+The skill's only command line, one subcommand per step on the workspace `.projects/civil/<project>/` (`input/`, `work/`, `portfolio.pdf`): `read` (the DWG or DXF, or vector PDFs with each page a floor, into `work/plan.json` in mm, rooms checked against their written sizes within 1%, a DWG through LibreDWG's `dwg2dxf`, a PDF scaled from its `1:N` note or labelled dimensions cross-checked within 3%, a raster PDF refused; `--sheet N`, repeatable, `--room NAME=x0,y0,x1,y1`, `--calibrate a,b=MM` for a PDF span), `furnish` (checked variants into `work/layouts.json`; `--variants 2|3`), `mood` (AI mood images, requested only with `--yes`), and `portfolio` (the PDF). `furnish`, `mood`, and `portfolio` are not built yet: each exits 1 saying so (#66).
 
 ```bash
 uv run agentic/skills/civil/run-interior-layout/scripts/interior.py read flat

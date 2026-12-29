@@ -8,6 +8,9 @@ room's label with its written clear size, such as BEDROOM 1 12'0"X11'0", on TEXT
 Options draw it in inches, put each room's name above its size as two texts, leave one
 room's wall out, or repeat the plan as several sheets side by side.
 two_bedroom_dwg converts it with LibreDWG's dxf2dwg (media tests only).
+two_bedroom_pdf draws the same plan as a vector PDF at 1:50 with PyMuPDF: wall faces in a
+heavy pen, windows and dimension lines in a fine one, room labels as text, and optionally a
+scale note, labelled dimensions, several pages, or the page as one scanned image.
 """
 
 import subprocess
@@ -15,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import ezdxf
+import pymupdf
 
 INCH = 25.4  # mm
 OUTER = (0, 0, 372, 303)  # inches; walls are 9 inches thick
@@ -160,3 +164,70 @@ def two_bedroom_dwg(path: Path) -> Path:
     subprocess.run(["dxf2dwg", "-y", "-o", str(path), str(source)], check=True, capture_output=True)
     source.unlink()
     return path
+
+
+PAGE = (842, 595)  # A4 landscape, in PDF points
+PT = 72 / 50  # PDF points per inch of building at 1:50
+MARGIN = 60  # points from the page's left and bottom edges to the plan's outer wall
+
+
+def pdf_x(inches: float) -> float:
+    """A plan x in inches as a page x in PDF points, measured from the page's left edge."""
+    return MARGIN + inches * PT
+
+
+def two_bedroom_pdf(
+    path: Path,
+    *,
+    pages: int = 1,
+    note: bool = True,
+    dimensions: bool = True,
+    off: float = 0.0,
+    raster: bool = False,
+) -> Path:
+    """Write the plan as a PDF, one copy per page; note adds SCALE 1:50; dimensions labels the
+    BEDROOM 1 and LIVING spans in mm, the LIVING label off by the share off; raster keeps only
+    each page's picture."""
+    doc = pymupdf.open()
+    for _ in range(pages):
+        draw_page(doc.new_page(width=PAGE[0], height=PAGE[1]), note, dimensions, off)
+    if raster:
+        scan = pymupdf.open()
+        for page in doc:
+            scan.new_page(width=PAGE[0], height=PAGE[1]).insert_image(scan[-1].rect, pixmap=page.get_pixmap(dpi=50))
+        doc = scan
+    doc.save(path)
+    return path
+
+
+def draw_page(page, note: bool, dimensions: bool, off: float) -> None:
+    def at(x: float, y: float) -> pymupdf.Point:
+        return pymupdf.Point(pdf_x(x), PAGE[1] - MARGIN - y * PT)
+
+    def text(value: str, x: float, y: float, size: float) -> None:
+        width = pymupdf.get_text_length(value, fontname="helv", fontsize=size)
+        page.insert_text(at(x, y) + (-width / 2, size / 3), value, fontsize=size, fontname="helv")
+
+    walls = faces(OUTER)
+    for room in ROOMS.values():
+        walls += faces(room.box)
+    for opening in DOORS + WINDOWS:
+        walls = [part for line in walls for part in cut(line, opening)]
+    for x0, y0, x1, y1 in walls:
+        page.draw_line(at(x0, y0), at(x1, y1), width=0.5)
+    for x0, y0, x1, y1 in WINDOWS:
+        for share in (1 / 3, 2 / 3):
+            if y1 - y0 == 9:
+                page.draw_line(at(x0, y0 + 9 * share), at(x1, y0 + 9 * share), width=0.18)
+            else:
+                page.draw_line(at(x0 + 9 * share, y0), at(x0 + 9 * share, y1), width=0.18)
+    for name, room in ROOMS.items():
+        x0, y0, x1, y1 = room.box
+        text(f"{name} {room.written}", (x0 + x1) / 2, (y0 + y1) / 2, 7)
+    if dimensions:
+        bedroom, living = ROOMS["BEDROOM 1"].box, ROOMS["LIVING"].box
+        for y, (x0, x1), share in ((OUTER[3] + 20, bedroom[::2], 0), (-20, living[::2], off)):
+            page.draw_line(at(x0, y), at(x1, y), width=0.18)
+            text(f"{(x1 - x0) * INCH * (1 + share):.0f}", (x0 + x1) / 2, y + 5, 5)
+    if note:
+        text("SCALE 1:50", OUTER[2] - 40, -35, 7)

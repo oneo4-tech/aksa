@@ -11,13 +11,16 @@ PDFs), work/, and portfolio.pdf. All geometry is in millimetres.
 
 read: the drawing into work/plan.json (scripts/plan.py). --sheet N picks a sheet of several,
 repeated to read several sheets as floors; --room marks a room outline the drawing does not
-close, in mm plan coordinates; --calibrate gives a PDF span its length.
+close, in mm plan coordinates; --calibrate a,b=MM scales PDF plans: a horizontal span from x=a to
+x=b on the page, in PDF points from its left edge, is MM long. Each PDF page is a floor, its
+scale from a 1:N note or the longest labelled dimension, cross-checked against the others within
+3%; a raster or scanned PDF is refused.
 furnish: two or three checked layout variants into work/layouts.json.
 mood: prints the AI image count and cost; only --yes, the owner's yes for this run,
 requests them.
 portfolio: the portfolio PDF.
 
-Reading PDFs, furnish, mood, and portfolio are not built yet: each exits 1 saying so (#66).
+furnish, mood, and portfolio are not built yet: each exits 1 saying so (#66).
 
 Exit codes: 0 done, 1 an error with its cause and fix, 2 bad input (a usage error), 3 needs
 the owner (what, and the flag that answers it).
@@ -73,15 +76,36 @@ def marks(values: list[str]) -> dict[str, tuple[float, ...]]:
     return found
 
 
+def calibration(value: str | None) -> tuple[float, float, float] | None:
+    """--calibrate a,b=MM as (a, b, MM). Raises plan.BadInput."""
+    if value is None:
+        return None
+    span, _, length = value.partition("=")
+    try:
+        a, b, mm = (*(float(v) for v in span.split(",")), float(length))
+    except ValueError:
+        a = b = mm = 0
+    if not (a < b and mm > 0):
+        raise plan.BadInput(f"--calibrate {value!r} must be a,b=MM: x positions a < b in PDF points, MM > 0")
+    return a, b, mm
+
+
 def read(workspace: Path, args: argparse.Namespace) -> str:
     """Write work/plan.json and return a summary of it."""
-    result = plan.read(workspace, args.sheet, marks(args.room))
+    result = plan.read(workspace, args.sheet, marks(args.room), calibration(args.calibrate))
     work = workspace / "work"
     work.mkdir(exist_ok=True)
     (work / "plan.json").write_text(json.dumps(result, indent=1) + "\n")
     rooms = [room for floor in result["floors"] for room in floor["rooms"]]
     lines = [f"{room['name']}: {room['written'] or 'no written size'}, {room['status']}" for room in rooms]
-    return "\n".join([f"wrote work/plan.json: {len(result['floors'])} floor(s), {len(rooms)} rooms", *lines])
+    scales = [
+        f"{floor['source']} page {floor['page']}: scaled from {floor['scale']['from']}"
+        for floor in result["floors"]
+        if "scale" in floor
+    ]
+    if scales:
+        scales.append("doors, windows, and fixtures are not recognised in a PDF; the floors list none")
+    return "\n".join([f"wrote work/plan.json: {len(result['floors'])} floor(s), {len(rooms)} rooms", *scales, *lines])
 
 
 def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:

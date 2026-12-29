@@ -6,7 +6,7 @@ from pathlib import Path
 
 import ezdxf
 import pytest
-from interior_plans import DIMENSIONS, DOORS, ROOMS, two_bedroom_dwg, two_bedroom_dxf
+from interior_plans import DIMENSIONS, DOORS, INCH, ROOMS, pdf_x, two_bedroom_dwg, two_bedroom_dxf, two_bedroom_pdf
 
 # A script serving one skill stays in the skill (components.md), outside the pytest pythonpath.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agentic/skills/civil/run-interior-layout/scripts"))
@@ -162,3 +162,82 @@ def test_read_marks_a_room_without_a_written_size_unverified(tmp_path):
     room = rooms(tmp_path)["BEDROOM 1"]
     assert room["status"] == "unverified" and room["written"] is None
     assert room["outline"] == pytest.approx(ROOMS["BEDROOM 1"].outline, abs=1)
+
+
+def assert_checked(floor: dict) -> None:
+    """Every room of the floor is checked within 1% of its written size."""
+    derived = {room["name"]: room for room in floor["rooms"]}
+    assert derived.keys() == ROOMS.keys()
+    for name, room in derived.items():
+        x0, y0, x1, y1 = room["outline"]
+        w, d = room["written_mm"]
+        assert room["status"] == "checked", name
+        assert abs((x1 - x0) * (y1 - y0) - w * d) / (w * d) <= 0.01, name
+
+
+@pytest.mark.parametrize(
+    ("options", "scaled_by"),
+    [({}, "1:50"), ({"note": False}, "dimension"), ({"note": False, "off": 0.05}, None)],
+    ids=["scale-note", "calibration", "mismatch"],
+)
+def test_read_scales_vector_pdf_and_stops_on_mismatch(options, scaled_by, tmp_path, capsys):
+    two_bedroom_pdf(project(tmp_path) / "input/plan.pdf", **options)
+    code = read(tmp_path)
+    if scaled_by is None:
+        assert code == 3
+        err = capsys.readouterr().err
+        assert "3658" in err and "4801" in err and "--calibrate" in err
+        assert not (tmp_path / ".projects/civil/flat/work/plan.json").exists()
+        return
+    assert code == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    [floor] = plan["floors"]
+    assert plan["units"] == "mm" and scaled_by in floor["scale"]["from"]
+    assert floor["walls"]
+    assert_checked(floor)
+
+
+def test_read_calibrates_a_pdf_from_the_span_the_owner_gives(tmp_path, capsys):
+    two_bedroom_pdf(project(tmp_path) / "input/plan.pdf", note=False, dimensions=False)
+    assert read(tmp_path) == 3
+    assert "--calibrate" in capsys.readouterr().err
+    x0, _, x1, _ = ROOMS["BEDROOM 1"].box
+    assert read(tmp_path, "--calibrate", f"{pdf_x(x0)},{pdf_x(x1)}={(x1 - x0) * INCH}") == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    assert_checked(plan["floors"][0])
+
+
+@pytest.mark.parametrize("files", [{"plan.pdf": 2}, {"a.pdf": 1, "b.pdf": 1}], ids=["two-pages", "two-pdfs"])
+def test_read_takes_each_pdf_page_as_a_floor(files, tmp_path):
+    folder = project(tmp_path) / "input"
+    for name, pages in files.items():
+        two_bedroom_pdf(folder / name, pages=pages)
+    assert read(tmp_path) == 0
+    plan = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
+    assert len(plan["floors"]) == 2
+    for floor in plan["floors"]:
+        assert_checked(floor)
+    pages = [(floor["source"], floor["page"]) for floor in plan["floors"]]
+    assert pages == (
+        [("input/plan.pdf", 1), ("input/plan.pdf", 2)] if len(files) == 1 else [("input/a.pdf", 1), ("input/b.pdf", 1)]
+    )
+
+
+def test_read_rejects_a_raster_pdf(tmp_path, capsys):
+    two_bedroom_pdf(project(tmp_path) / "input/plan.pdf", raster=True)
+    assert read(tmp_path) == 1
+    err = capsys.readouterr().err
+    assert "raster" in err and "only DWG, DXF, or vector PDF are supported" in err
+    assert not (tmp_path / ".projects/civil/flat/work").exists()
+
+
+@pytest.mark.parametrize(
+    ("drawing", "argv"),
+    [("plan.pdf", ["--sheet", "1"]), ("plan.pdf", ["--calibrate", "5,2=300"]), ("plan.dxf", ["--calibrate", "1,2=3"])],
+    ids=["sheet-on-pdf", "bad-calibrate", "calibrate-on-dxf"],
+)
+def test_read_refuses_a_flag_that_does_not_fit_the_input(drawing, argv, tmp_path, capsys):
+    make = two_bedroom_pdf if drawing.endswith(".pdf") else two_bedroom_dxf
+    make(project(tmp_path) / "input" / drawing)
+    assert read(tmp_path, *argv) == 2
+    assert argv[0] in capsys.readouterr().err

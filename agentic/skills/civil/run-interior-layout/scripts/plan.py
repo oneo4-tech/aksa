@@ -1,4 +1,4 @@
-"""Read a DWG or DXF floor plan into checked rooms, all in millimetres (#66).
+"""Read a DWG or DXF floor plan, or vector PDF plans, into checked rooms, all in millimetres (#66).
 
 The drawing's walls, windows, doors, and fixtures are found by the layer-name patterns
 in references/layers.yaml. Each room comes from a label with its written clear size, such
@@ -8,6 +8,12 @@ bay window or an opening does not leak the outline. A room is checked when its s
 area are within 1% of the written size; otherwise the read stops for the owner.
 
 A DWG is converted to work/drawing.dxf with LibreDWG's dwg2dxf first.
+
+A PDF has no layers: each page is a floor, its walls are the lines in the page's heaviest
+pen, and its scale comes from a 1:N note or from the longest labelled dimension, cross-checked
+against every other labelled dimension within 3%; or from the owner's --calibrate span. A
+page that is mostly an image with few lines is a scan and is refused before any work. Doors,
+windows, and fixtures are not recognised in a PDF.
 """
 
 import itertools
@@ -20,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import ezdxf
+import pymupdf
 import yaml
 from ezdxf import bbox, recover
 
@@ -30,6 +37,13 @@ RAYS = 9  # parallel rays per side, spread over the middle 70% of the room's sho
 SHEET_GAP = 1000  # mm; plans further apart than this are separate sheets
 REACH = 20000  # mm; the nearest wall of a room without a written size lies within this
 NAME_REACH = 1000  # mm from a size-only label up to the room name above it
+POINT = 25.4 / 72  # mm of paper per PDF point
+MISMATCH = 0.03  # a labelled dimension against the PDF scale
+WALL_PEN = 0.8  # a PDF line is a wall face when its pen is at least this share of the heaviest
+RASTER_SHARE = 0.3  # a PDF page whose images cover this share of it, with few lines, is a scan
+RASTER_LINES = 200
+NOTE = re.compile(r"\b1\s*:\s*(\d+)\b")
+DIMENSION = re.compile(r"(\d{3,5})|(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?")  # mm, or feet-inches
 SIZE = re.compile(r"(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?\s*[xX×]\s*(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?")
 
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1
@@ -276,12 +290,7 @@ def floors(drawing: Drawing, picks: list[int], marks: dict[str, Box]) -> list[di
             "found no wall lines: no layer matches the walls patterns of references/layers.yaml; the drawing's "
             f"layers are {', '.join(drawing.layers)}; add a pattern for its wall layer there (a change to this skill)"
         )
-    names = {label["name"] for label in room_labels(drawing.labels)}
-    unknown = sorted(set(marks) - names)
-    if unknown:
-        raise BadInput(
-            f"--room names no room of the drawing: {', '.join(unknown)}; its rooms are {', '.join(sorted(names))}"
-        )
+    unknown_marks(marks, drawing.labels)
     sheets = split(drawing)
     if not sheets:
         raise PlanError(
@@ -293,14 +302,18 @@ def floors(drawing: Drawing, picks: list[int], marks: dict[str, Box]) -> list[di
     wrong = [n for n in picks if not 1 <= n <= len(sheets)]
     if wrong:
         raise BadInput(f"--sheet {wrong[0]} is not a sheet of the drawing; it holds sheets 1 to {len(sheets)}")
+    return checked_floors([({"sheet": number}, sheets[number - 1]) for number in picks or [1]], marks)
+
+
+def checked_floors(sheets: list[tuple[dict, Drawing]], marks: dict[str, Box]) -> list[dict]:
+    """A floor per sheet, each starting from its given keys. Raises NeedsOwner listing every room not closed."""
     found, open_rooms = [], []
-    for number in picks or [1]:
-        sheet = sheets[number - 1]
+    for keys, sheet in sheets:
         checked, failed = rooms(sheet, marks)
         open_rooms += failed
         found.append(
-            {
-                "sheet": number,
+            keys
+            | {
                 "rooms": checked,
                 "walls": [[round(v, 1) for v in s] for s in sheet.walls],
                 "windows": [[round(v, 1) for v in s] for s in sheet.windows],
@@ -312,6 +325,16 @@ def floors(drawing: Drawing, picks: list[int], marks: dict[str, Box]) -> list[di
     if open_rooms:
         raise NeedsOwner(not_closed(open_rooms))
     return found
+
+
+def unknown_marks(marks: dict[str, Box], labels: list) -> None:
+    """Raises BadInput when a --room names no room of the drawing."""
+    names = {label["name"] for label in room_labels(labels)}
+    unknown = sorted(set(marks) - names)
+    if unknown:
+        raise BadInput(
+            f"--room names no room of the drawing: {', '.join(unknown)}; its rooms are {', '.join(sorted(names))}"
+        )
 
 
 def several_sheets(sheets: list[Drawing]) -> str:
@@ -328,6 +351,107 @@ def several_sheets(sheets: list[Drawing]) -> str:
     return "\n".join(lines)
 
 
+# Pure core: a PDF page into a Drawing.
+
+
+@dataclass
+class Page:
+    """A PDF page's content in PDF points, y down from the page's top edge."""
+
+    name: str  # input/<file> page <n>, for messages
+    height: float
+    lines: list[tuple[Segment, float]] = field(default_factory=list)  # each with its pen width
+    texts: list[tuple[str, float, float, str, float]] = field(default_factory=list)  # text, centre, font, size
+    image_share: float = 0.0  # of the page's area
+
+
+def raster(page: Page) -> bool:
+    return page.image_share >= RASTER_SHARE and len(page.lines) < RASTER_LINES
+
+
+def dimension_mm(text: str) -> float | None:
+    """A dimension label, such as 3658 (mm) or 12'0", in mm."""
+    match = DIMENSION.fullmatch(text.strip())
+    if not match:
+        return None
+    millimetres, feet, inches = match.groups()
+    return float(millimetres) if millimetres else (float(feet) * 12 + float(inches or 0)) * 25.4
+
+
+def labelled_dimensions(page: Page) -> list[dict]:
+    """Each dimension label with its span: the longest fine axis-parallel line whose middle lies
+    within 2.5 text heights of the label."""
+    heaviest = max((pen for _, pen in page.lines), default=0)
+    fine = [s for s, pen in page.lines if pen < WALL_PEN * heaviest and (s[0] == s[2] or s[1] == s[3])]
+    found = []
+    for text, x, y, _, size in page.texts:
+        value = dimension_mm(text)
+        near = [s for s in fine if math.dist((x, y), ((s[0] + s[2]) / 2, (s[1] + s[3]) / 2)) <= 2.5 * size]
+        if value and near:
+            span = max(math.dist(s[:2], s[2:]) for s in near)
+            found.append({"label": text.strip(), "mm": value, "span": span, "at": (x, y)})
+    return found
+
+
+def page_scale(page: Page, calibrate: tuple[float, float, float] | None) -> tuple[float, str, list[dict]]:
+    """The page's mm per PDF point, where it came from, and its labelled dimensions.
+
+    From the owner's --calibrate span, else a 1:N note, else the longest labelled dimension;
+    every other labelled dimension must agree within 3%. Raises NeedsOwner.
+    """
+    dimensions = labelled_dimensions(page)
+    if calibrate:
+        a, b, length = calibrate
+        return length / (b - a), f"--calibrate {a:g},{b:g}={length:g}", dimensions
+    notes = [int(m[1]) for text, *_ in page.texts if (m := NOTE.search(text))]
+    if notes:
+        scale, source, others = notes[0] * POINT, f"the scale note 1:{notes[0]}", dimensions
+    elif len(dimensions) >= 2:
+        reference = max(dimensions, key=lambda d: d["span"])
+        scale, others = reference["mm"] / reference["span"], [d for d in dimensions if d is not reference]
+        source = f"the dimension labelled {reference['label']} ({reference['span']:.1f} pt long)"
+    else:
+        seen = ", ".join(d["label"] for d in dimensions) or "none"
+        raise NeedsOwner(
+            f"{page.name} has no 1:N scale note and fewer than two dimension labels to read (found: {seen}); "
+            "they may be drawn as outlines. Ask the owner for a horizontal span of a known length, then rerun with "
+            "--calibrate a,b=MM: a and b its left and right x on the page in PDF points, MM its length in mm."
+        )
+    for other in others:
+        measured = other["span"] * scale
+        if abs(measured - other["mm"]) / other["mm"] > MISMATCH:
+            raise NeedsOwner(
+                f"{page.name}: {source} and the dimension labelled {other['label']} disagree: at that scale "
+                f"it measures {measured:.0f} mm, {abs(measured - other['mm']) / other['mm']:.1%} off, over 3%. "
+                "Ask the owner which is right, then rerun with --calibrate a,b=MM: a and b the left and right x "
+                "of a horizontal span of known length on the page in PDF points, MM its length in mm."
+            )
+    return scale, source, dimensions
+
+
+def page_drawing(page: Page, scale: float, dimensions: list[dict]) -> Drawing:
+    """The page in mm, y up: its heaviest-pen lines as walls, its texts as labels."""
+    heaviest = max((pen for _, pen in page.lines), default=0)
+
+    def mm(x: float, y: float) -> tuple[float, float]:
+        return x * scale, (page.height - y) * scale
+
+    drawing = Drawing()
+    drawing.walls = [(*mm(*s[:2]), *mm(*s[2:])) for s, pen in page.lines if pen >= WALL_PEN * heaviest]
+    drawing.boundaries = drawing.walls
+    drawing.dimensions = [
+        {"measured": round(d["span"] * scale, 1), "label": d["label"], "at": [round(v, 1) for v in mm(*d["at"])]}
+        for d in dimensions
+    ]
+    used = {d["at"] for d in dimensions}
+    drawing.labels = [
+        (text, *mm(x, y), font, size * scale)
+        for text, x, y, font, size in page.texts
+        if (x, y) not in used and not NOTE.search(text)
+    ]
+    return drawing
+
+
 # Thin shell: the drawing file into a Drawing.
 
 
@@ -336,16 +460,19 @@ def patterns() -> dict[str, re.Pattern]:
     return {kind: re.compile("|".join(f"(?:{p})" for p in layers[kind]), re.IGNORECASE) for kind in layers}
 
 
-def drawing_file(workspace: Path) -> Path:
-    """The one DWG or DXF in the workspace's input/."""
+def input_files(workspace: Path) -> list[Path]:
+    """The one DWG or DXF, or the PDFs, in the workspace's input/, in name order."""
     folder = workspace / "input"
-    found = sorted(p for p in folder.glob("*") if p.suffix.lower() in (".dwg", ".dxf")) if folder.is_dir() else []
-    if len(found) != 1:
+    kinds = (".dwg", ".dxf", ".pdf")
+    found = sorted(p for p in folder.glob("*") if p.suffix.lower() in kinds) if folder.is_dir() else []
+    pdfs = [p for p in found if p.suffix.lower() == ".pdf"]
+    if not found or (len(found) > 1 and len(pdfs) != len(found)):
         names = ", ".join(p.name for p in found) or "none"
         raise PlanError(
-            f"input/ of {workspace.name} needs exactly one DWG or DXF drawing, found {names}; put one there"
+            f"input/ of {workspace.name} needs exactly one DWG or DXF drawing, or one or more vector PDFs, "
+            f"found {names}; leave one kind there"
         )
-    return found[0]
+    return found
 
 
 def flatten(entities, layer: str | None = None, depth: int = 0):
@@ -456,11 +583,84 @@ def load(path: Path):
     return doc, UNITS[code]
 
 
-def read(workspace: Path, picks: list[int], marks: dict[str, Box]) -> dict:
-    """The plan of the workspace's drawing: a floor per sheet picked, with the owner's marked outlines.
+def pdf_pages(path: Path) -> list[Page]:
+    try:
+        doc = pymupdf.open(path)
+    except (pymupdf.FileDataError, RuntimeError) as error:
+        raise PlanError(f"cannot read {path.name} ({error}); export it again as PDF from the CAD program") from error
+    pages = []
+    for number, pdf_page in enumerate(doc, 1):
+        page = Page(f"input/{path.name} page {number}", pdf_page.rect.height)
+        for path_ in pdf_page.get_drawings():
+            pen = path_.get("width") or 0
+            for item in path_["items"]:
+                if item[0] == "l":
+                    page.lines.append(((item[1].x, item[1].y, item[2].x, item[2].y), pen))
+                elif item[0] == "re":
+                    r = item[1]
+                    for s in faces((r.x0, r.y0, r.x1, r.y1)):
+                        page.lines.append((s, pen))
+        for block in pdf_page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                spans = line["spans"]
+                x0, y0, x1, y1 = line["bbox"]
+                text = "".join(span["text"] for span in spans)
+                page.texts.append((text, (x0 + x1) / 2, (y0 + y1) / 2, spans[0]["font"], max(s["size"] for s in spans)))
+        area = pdf_page.rect.width * pdf_page.rect.height
+        covered = sum(abs(pymupdf.Rect(info["bbox"]) & pdf_page.rect) for info in pdf_page.get_image_info())
+        page.image_share = min(covered / area, 1.0)
+        pages.append(page)
+    return pages
+
+
+def faces(box: Box) -> list[Segment]:
+    x0, y0, x1, y1 = box
+    return [(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)]
+
+
+def read_pdfs(paths: list[Path], picks: list[int], marks: dict[str, Box], calibrate) -> list[dict]:
+    """A floor per page of the PDFs, in name and page order."""
+    if picks:
+        raise BadInput("--sheet picks a sheet of a DWG or DXF drawing; each PDF page is read as a floor")
+    pages = [(path, number, page) for path in paths for number, page in enumerate(pdf_pages(path), 1)]
+    scans = [page.name for _, _, page in pages if raster(page)]
+    if scans:
+        raise PlanError(
+            f"{', '.join(scans)}: a raster or scanned image, with no measurable lines; only DWG, DXF, or vector PDF "
+            "are supported: ask for the drawing as DWG or DXF, or as a PDF exported from the CAD program"
+        )
+    sheets = []
+    for path, number, page in pages:
+        scale, source, dimensions = page_scale(page, calibrate)
+        keys = {
+            "source": f"input/{path.name}",
+            "page": number,
+            "scale": {"mm_per_point": round(scale, 4), "from": source},
+        }
+        sheets.append((keys, page_drawing(page, scale, dimensions)))
+    unknown_marks(marks, [label for _, drawing in sheets for label in drawing.labels])
+    if not any(room_labels(drawing.labels) for _, drawing in sheets):
+        raise PlanError(
+            "found no room label with a written size, such as BEDROOM 12'0\"X11'0\", in the PDF text; "
+            "its labels may be drawn as outlines: ask for a PDF exported with text, or the DWG or DXF"
+        )
+    return checked_floors(sheets, marks)
+
+
+def read(
+    workspace: Path, picks: list[int], marks: dict[str, Box], calibrate: tuple[float, float, float] | None = None
+) -> dict:
+    """The plan of the workspace's drawing: a floor per sheet picked, or per PDF page, with the owner's
+    marked outlines and, for PDFs, the owner's --calibrate span.
 
     Raises PlanError, BadInput, or NeedsOwner.
     """
-    path = drawing_file(workspace)
+    paths = input_files(workspace)
+    if paths[0].suffix.lower() == ".pdf":
+        names = ", ".join(f"input/{path.name}" for path in paths)
+        return {"source": names, "units": "mm", "floors": read_pdfs(paths, picks, marks, calibrate)}
+    if calibrate:
+        raise BadInput("--calibrate scales a PDF plan; a DWG or DXF drawing carries its own units")
+    path = paths[0]
     doc, scale = load(convert(path, workspace) if path.suffix.lower() == ".dwg" else path)
     return {"source": f"input/{path.name}", "units": "mm", "floors": floors(elements(doc, scale), picks, marks)}
