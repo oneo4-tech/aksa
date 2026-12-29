@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+/*{{fonts}}*/
+html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; }
+#bg, #shade, canvas { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+#bg { object-fit: cover; }
+.text { position: absolute; left: 0; right: 0; text-align: center; font-family: 'Space Grotesk', sans-serif; }
+#title { top: 806px; font-size: 68px; font-weight: 600; letter-spacing: 0.01em; text-shadow: 0 2px 28px rgba(0, 0, 0, 0.7); }
+#channel { top: 904px; font-size: 22px; font-weight: 500; letter-spacing: 0.34em; text-transform: uppercase; }
+</style>
+</head>
+<body>
+<img id="bg" alt="">
+<div id="shade"></div>
+<canvas id="viz" width="1920" height="1080"></canvas>
+<div class="text" id="title"></div>
+<div class="text" id="channel"></div>
+<script>
+/*{{data}}*/
+// A ring of mirrored bars around a pulsing glow, over the track's background, with its name and the channel's.
+// seek(i) draws frame i of DATA.frames ([low, mid, high], 0 to 1) and depends on nothing else, so frames are stepped.
+const CX = 960, CY = 450, RADIUS = 170, REACH = 150, BARS = 60, RELEASE = 0.82, TAIL = 6;
+const P = DATA.palette, viz = document.getElementById("viz").getContext("2d");
+const rgba = (hex, alpha) => `rgba(${[1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(",")},${alpha})`;
+const mix = (a, b, t) => a + (b - a) * t;
+document.getElementById("title").textContent = DATA.title;
+document.getElementById("title").style.color = P.name;
+document.getElementById("channel").textContent = DATA.channel;
+document.getElementById("channel").style.color = P.suffix;
+document.getElementById("shade").style.background =
+  `radial-gradient(ellipse 900px 620px at ${CX}px ${CY}px, ${rgba(P.background, 0.55)}, ${rgba(P.background, 0.15)} 70%),` +
+  `linear-gradient(to top, ${rgba(P.background, 0.85)}, ${rgba(P.background, 0)} 45%)`;
+
+// Fast attack, slow release: each band holds the loudest recent frame, fading by RELEASE a frame.
+function level(i) {
+  const out = [0, 0, 0];
+  for (let k = 0; k <= TAIL && i - k >= 0; k++)
+    DATA.frames[i - k].forEach((v, b) => { out[b] = Math.max(out[b], v * RELEASE ** k); });
+  return out;
+}
+
+function seek(i) {
+  const [low, mid, high] = level(Math.min(i, DATA.frames.length - 1));
+  viz.clearRect(0, 0, 1920, 1080);
+  const glow = viz.createRadialGradient(CX, CY, RADIUS * 0.6, CX, CY, RADIUS + 60 + 220 * low);
+  glow.addColorStop(0, rgba(P.syntax, 0.25 + 0.45 * low));
+  glow.addColorStop(1, rgba(P.syntax, 0));
+  viz.fillStyle = glow;
+  viz.fillRect(0, 0, 1920, 1080);
+  viz.lineCap = "round";
+  viz.lineWidth = 6;
+  for (let j = 0; j < BARS; j++) {
+    const p = j / (BARS - 1);  // low at the bottom of the ring, high at the top
+    const value = p < 0.5 ? mix(low, mid, p * 2) : mix(mid, high, (p - 0.5) * 2);
+    const length = 4 + REACH * value * (0.7 + 0.3 * Math.sin(j * 1.7 + i * 0.13));
+    viz.strokeStyle = p < 0.5 ? rgba(P.syntax, 0.95) : rgba(P.suffix, 0.6 + 0.4 * p);
+    for (const side of [-1, 1]) {
+      const angle = Math.PI / 2 + side * Math.PI * (0.02 + 0.96 * p);
+      const dx = Math.cos(angle), dy = Math.sin(angle);
+      viz.beginPath();
+      viz.moveTo(CX + dx * (RADIUS + 10), CY + dy * (RADIUS + 10));
+      viz.lineTo(CX + dx * (RADIUS + 10 + length), CY + dy * (RADIUS + 10 + length));
+      viz.stroke();
+    }
+  }
+  viz.beginPath();
+  viz.arc(CX, CY, RADIUS * (0.96 + 0.06 * low), 0, 2 * Math.PI);
+  viz.fillStyle = rgba(P.background, 0.55);
+  viz.fill();
+  viz.lineWidth = 2;
+  viz.strokeStyle = rgba(P.suffix, 0.5 + 0.5 * low);
+  viz.stroke();
+}
+
+const bg = document.getElementById("bg");
+bg.src = DATA.background;
+Promise.all([bg.decode(), document.fonts.load("600 68px 'Space Grotesk'")]).then(() => {
+  seek(0);
+  window.ready = document.fonts.check("600 68px 'Space Grotesk'");
+});
+</script>
+</body>
+</html>

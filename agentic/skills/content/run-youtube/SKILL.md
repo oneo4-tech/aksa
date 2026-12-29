@@ -1,6 +1,6 @@
 ---
 name: run-youtube
-description: Use when the owner asks to make, start, resume, or list YouTube videos for a channel, as `run-youtube <channel>` with an idea, `#<n>`, or nothing. Content work, not a Software Work Request. Files or resumes a video's content issue as the youtube-producer agent, or shows the channel's open videos.
+description: Use when the owner asks to make, start, resume, or list YouTube videos or music tracks for a channel, as `run-youtube <channel>` with an idea, `#<n>`, or nothing. Content work, not a Software Work Request. Files or resumes a video's content issue as the youtube-producer agent, or a music channel's track as the music-producer agent, or shows the channel's open videos.
 ---
 
 # Run YouTube
@@ -8,19 +8,20 @@ description: Use when the owner asks to make, start, resume, or list YouTube vid
 ## Inputs and prerequisites
 
 - The owner's arguments, verbatim: `<channel>` plus an idea text, `#<n>`, or nothing. No channel named: ask the owner which channel.
-- The agent: `agentic/agents/youtube-producer.md`.
-- The owner's feedback rules: `references/feedback-rules.md`, every common rule from past reviews traced to its pipeline step; the agent reads it on every run.
+- The channel's kind: `Channel.kind` of `agentic/scripts/youtube_channel.py`, the `kind` field of `.projects/content/yt-<channel>/channel.yaml`, `video` when absent. No such workspace: the agent's channel check reports it.
+- The agent, by kind: `agentic/agents/youtube-producer.md` for `video`, `agentic/agents/music-producer.md` for `music`.
+- The owner's feedback rules: `references/feedback-rules.md`, every common rule from past video reviews traced to its pipeline step; `youtube-producer` reads it on every run.
 - `gh` signed in to the repository. If `gh auth status` fails, ask the owner to sign in and stop.
 
 ## Procedure
 
 1. Check intent: start or resume a video only for a request to make, resume, or list a channel's videos. A request to change the workflow's code or components is a Software Work Request for `run-factory`; read-only questions get an answer without filing an issue.
-2. Read `agentic/agents/youtube-producer.md` and `references/feedback-rules.md`.
+2. Read the channel's kind and its agent: for `music`, `agentic/agents/music-producer.md`; otherwise `agentic/agents/youtube-producer.md` and `references/feedback-rules.md`.
 3. Act as that agent for the rest of the session, passing it the arguments.
 
 ## Output
 
-The agent's output: what the video did and what it now waits for, or the channel's queue of open videos.
+The agent's output: what the video or track did and what it now waits for, or the channel's queue of open videos or tracks.
 
 ## Constraints
 
@@ -30,4 +31,4 @@ The agent's output: what the video did and what it now waits for, or the channel
 
 ## Done when
 
-- The session acted as the agent, with `references/feedback-rules.md` read, and reported the agent's output.
+- The session acted as the agent for the channel's kind, with `references/feedback-rules.md` read for `youtube-producer`, and reported the agent's output.

@@ -70,7 +70,7 @@ Content creation and publishing workflows.
 | Skill | Purpose |
 |-------|---------|
 | `draft-newsletter` | Draft a newsletter issue from a video, send on the owner's yes |
-| `run-youtube` | File, resume, or list a channel's videos (`youtube-producer` agent) |
+| `run-youtube` | File, resume, or list a channel's videos (`youtube-producer` agent) or a music channel's tracks (`music-producer` agent) |
 | `scan-video-ideas` | Weekly scan into scored video idea cards |
 | `research-video` | One video's research with checked citations |
 | `write-video-script` | One video's `script.json`, checked against the writing rules |
@@ -81,6 +81,8 @@ Content creation and publishing workflows.
 | `package-video` | Title, description, chapters, tags, and disclosure |
 | `plan-shorts` | A long-form's Shorts, cut or linked, filed on the owner's yes |
 | `brand-channel` | Channel avatar, banner, watermark, and wordmarks from the logo spec |
+| `compose-track` | A track's brief, approved lyrics, Lyria 4 render, and edits, cost reported |
+| `make-track-video` | A track's background on the owner's yes, audio-reactive video, and upload hand-over |
 
 ### `testing`
 

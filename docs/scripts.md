@@ -22,6 +22,8 @@ Deterministic operations in `agentic/scripts/`. All have tests in `tests/`.
 | `assemble.py` (skill `render-video`) | Assemble the clips, narration, and music bed into the final video with two-pass loudness and captions from the script | `CHANNEL N` |
 | `thumbnail.py` (skill `design-thumbnail`) | Compose a video's thumbnail, or up to 3 candidates and their contact sheet, from a layout template with the exact challenge text, around cached, text-free Gemini art or none | `CHANNEL N --text [--text ...] [--subject] [--layout] [--code --mark --marker --chip] [--candidates] [--new-art]`, or `--pick K` |
 | `branding.py` (skill `brand-channel`) | Generate the channel's avatar, banner, watermark, and wordmarks from the logo spec geometry and palette, as SVG and PNG | `CHANNEL` |
+| `track.py` (skill `compose-track`) | Write a music channel track's brief from the owner's guided choices, approve its lyrics, render it with Lyria 4, and refine a version with Lyria 4 edits | `brief CHANNEL N --bpm --key --mood --arc --lead [--vocal]`, `lyrics CHANNEL N [--approve]`, `render CHANNEL N`, `edit CHANNEL N --from v<k> --kind section\|stem\|extend --note TEXT` |
+| `visual.py` (skill `make-track-video`) | Generate a music channel track's 1920x1080 background art with Gemini on the owner's yes, cached by prompt; render the track's audio-reactive video; write its upload hand-over | `art CHANNEL N [--approve]`, `video CHANNEL N --version V<K> --title TITLE`, `handover CHANNEL N` |
 | `check_pr_review.py` | CI gate: verify `review-component` in PR body | — |
 | `new_worktree.py` | Create git worktree with links + vendor folders | `<branch>` |
 
@@ -110,6 +112,7 @@ uv run python -m agentic.scripts.factory_issue labels
 Loads a YouTube channel from its workspace `.projects/content/yt-<channel>/` (never committed to aksa):
 - `channel.yaml`: machine values (name, url, voice, palette, loudness, music_db, cadence with its weekly owner-hours budget, labels, pronunciation, banned_phrases, title_max, demos with the public demo repository and its local clone folder under `.projects/content/`, thumbnail with the art style every thumbnail's art is asked in, branding with the wordmark suffix words and the banner's two lines); schema in the script docstring
 - `style-guide.md`: human rules, one `##` section per required heading (Voice through Gate 3 checklist, listed in `SECTIONS`)
+- `kind` (optional): `video` (default) or `music`. A music channel keeps the fields `brand-channel` and `content_issue.py` read (name, url, palette, loudness, labels, banned_phrases, title_max, branding, optional background), adds `style` (bpm and minutes ranges, traits, keys, moods, energy arcs, lead focuses) and `blocked_names`, and has its own headings (`MUSIC_SECTIONS`: Sound through Gate 3 checklist)
 
 A missing file, field, or section stops with a message naming each one.
 
@@ -121,7 +124,7 @@ uv run agentic/scripts/youtube_channel.py check testlab
 uv run agentic/scripts/youtube_channel.py init testlab
 ```
 
-Content scripts import `load(channel)` and the pure writing checks `banned_phrases(text, config)` (the channel's banned phrases found in text: whole words, any case, any spacing, curly apostrophes matched) and `title_ok(title, config)` (non-blank and at most `title_max` characters); no tracked file holds a channel URL.
+Content scripts import `load(channel)` (its `kind` is `video` or `music`) and the pure writing checks `banned_phrases(text, config)` (the channel's banned phrases found in text: whole words, any case, any spacing, curly apostrophes matched) and `title_ok(title, config)` (non-blank and at most `title_max` characters); no tracked file holds a channel URL.
 
 ---
 
@@ -129,10 +132,10 @@ Content scripts import `load(channel)` and the pure writing checks `banned_phras
 
 One GitHub issue per video, kept apart from factory runs by `kind:youtube` (D-047). Labels, stage order, and gates: `config/content.yaml`; `needs:owner` comes from `config/factory.yaml`.
 
-- Labels: `kind:youtube`, `channel:<name>` (from `channel.yaml` `labels.channel`, created on demand), `content-type:long-form|short`, one `youtube-stage:*`
-- Stages: idea, research, script, demo, recording, editing, packaging, review, ready; one forward at a time
-- Gates: leaving `idea` (gate 1), `demo` (gate 2), and `review` (gate 3) needs the owner's yes, recorded as a `YouTube: gate N approved.` comment
-- Gate 2 is refused while `videos/<n>/citations.json` (in the workspace of the channel named by the issue's `YouTube: filed for channel` comment) is missing or invalid, or has any claim never checked, changed since checked, or not found; the refusal names each claim
+- Labels: `kind:youtube`, `channel:<name>` (from `channel.yaml` `labels.channel`, created on demand), `content-type:long-form|short|track`, one `youtube-stage:*`
+- Stages: idea, research, script, demo, recording, editing, packaging, review, ready; one forward at a time. A `track` (music) skips research, script, and demo, per `types.track` in `config/content.yaml`
+- Gates: leaving `idea` (gate 1), `demo` (gate 2), and `review` (gate 3) needs the owner's yes, recorded as a `YouTube: gate N approved.` comment; a `track`'s gate 2 closes `recording` (the rendered track)
+- For a type that keeps the research stage, gate 2 is refused while `videos/<n>/citations.json` (in the workspace of the channel named by the issue's `YouTube: filed for channel` comment) is missing or invalid, or has any claim never checked, changed since checked, or not found; the refusal names each claim
 - Hours: each entry is a dated `YouTube: hours `<stage>` +<h> on <date>.` comment; the body's `## Hours` table is the per-stage running total, rebuilt by the script from those comments
 
 ```bash
@@ -272,6 +275,54 @@ uv run agentic/skills/content/package-video/scripts/package.py testlab 14 --vide
 ```
 
 Exit codes: 0 written, 1 file error, 2 bad input (invalid channel, missing or invalid `metadata.json`, `script.json`, or `scenes.json`, a link that is not a YouTube video), 3 refused (a packaging rule, a missing demo link or citations, `--video-url` before packaging).
+
+### track.py (`compose-track`)
+
+`brief` loads a music channel (`youtube_channel.py`, kind `music`) and holds each choice to its `channel.yaml` `style`: `--bpm` inside `style.bpm` (ends included), `--key` in `style.keys`, `--mood` in `style.moods`, `--arc` in `style.arcs`, `--lead` in `style.leads`; `--vocal` marks a vocal track (instrumental without it). Writes `videos/<n>/brief.yaml` with `choices` (`bpm`, `key`, `mood`, `arc`, `lead`, `vocal`), `traits` (`style.traits`), `arrangement` (each `{section, bars, start}`, start in seconds: intro 16, build 16, breakdown 32, build 16, drop 32, outro 16, 128 bars), `bars`, and `seconds` (bars x 4 x 60 / bpm, about 4 minutes at 120 to 124 BPM). Refuses, naming each problem, a choice outside the style and an arrangement whose length is outside `style.minutes`. Writing again replaces the brief.
+
+`lyrics` reads a vocal track's original lyrics from `videos/<n>/lyrics.md` (apart from the brief, so a new brief keeps them); `--approve` records the owner's approval as the file's sha256 in `videos/<n>/lyrics.json`, and any later change to the file clears it. Prints whether the lyrics as they stand are approved.
+
+`render` sends one Lyria 4 request (Gemini Interactions API, `POST v1beta/interactions`, `Api-Revision: 2026-05-20`, `model: lyria-4`, `response_format: {type: audio, mime_type: audio/wav}`, `input` the prompt) built only from the brief: choices, `traits`, and the arrangement as `[m:ss - m:ss] section (bars)` lines, then `Instrumental only, no vocals.` or, for a vocal brief, an original-voice line and the approved lyrics. Refused before any request: a `blocked_names` entry in `brief.yaml` or `lyrics.md` (whole words, any case, with or without diacritics, so `Bohmer` matches `Böhmer`), or a vocal brief without currently approved lyrics; a missing `GEMINI_API_KEY` also stops before any request. Writes the returned WAV byte for byte (C2PA kept) to `videos/<n>/versions/v<k>.wav`, `k` the next number, unless its length from the WAV header is outside `style.minutes`, when no version is kept. Each billed request appends `{kind, model, cost_usd: 0.10, time, version, interaction}` (`interaction` the response `id`, plus `refused` for a refused length) to `videos/<n>/render.json`. HTTP 429 or a Lyria block (`prohibited_content`, `recitation`, `safety`, `blocklist`, `content_blocked`) exits blocked naming the command to rerun; earlier versions stay untouched.
+
+`edit` refines a kept version with one Lyria 4 edit turn: the same request plus `previous_interaction_id`, the `interaction` logged for `--from v<k>` (the server stores interactions, 55 days on the paid tier, so nothing else is resent). `--note` is the change in plain text, the target named in it (an `M:SS` window or a named section, one stem, or an extension; Lyria takes no timing or stem field), framed by `--kind`: `section` keeps everything outside the section identical, `stem` changes one stem and keeps the others, `extend` keeps the existing song intact (up to about 5 minutes total). Refused before any request: a `blocked_names` entry in the note, a `--from` version with no file or no logged interaction id, or a missing key. The answer is written like `render`'s (next `v<k>`, byte for byte, length held to `style.minutes`, never overwriting a version) and logged with `kind` (the edit kind), `from`, `note`, and `cost_usd: 0.10`; blocked exits name the full `edit` command to rerun.
+
+```bash
+# Prints JSON (brief, bars, seconds)
+uv run agentic/skills/content/compose-track/scripts/track.py brief musiclab 120 --bpm 122 --key "A minor" --mood euphoric --arc "slow burn" --lead arpeggio
+# Prints JSON (lyrics, approved)
+uv run agentic/skills/content/compose-track/scripts/track.py lyrics musiclab 120 --approve
+# Prints JSON (version, kind, model, cost_usd, time, file, seconds); USD 0.10 a request
+uv run --env-file .env agentic/skills/content/compose-track/scripts/track.py render musiclab 120
+# Prints the same JSON plus from and note; USD 0.10 an edit turn
+uv run --env-file .env agentic/skills/content/compose-track/scripts/track.py edit musiclab 120 --from v1 --kind section --note "Between 1:03 and 2:06, make the breakdown sparser"
+```
+
+Exit codes: 0 written, 1 a Gemini or file error or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/` from `content_issue.py new`, a choice outside the style, an arrangement outside `style.minutes`, a missing brief or lyrics file, an edit's `--from` version with no file or interaction id), 3 refused (a blocked name, unapproved lyrics, audio outside `style.minutes`), 4 blocked (HTTP 429 or a Lyria content block).
+
+### visual.py (`make-track-video`)
+
+`art` builds an image prompt from `videos/<n>/brief.yaml` (`choices.mood`, `key`, `arc`, and `traits`) and the channel `palette` in words (hue names from design-thumbnail's `field_words`, never hex codes), asking for abstract art with no text, people, logos, or instruments and a calm centre for the visualizer. A `blocked_names` entry in the prompt is refused before any request (compose-track's check). The background is cached by prompt: when `videos/<n>/art.json` holds this prompt and `art/background.png` exists, it is reused at no cost, with or without `--approve`. Otherwise stderr names the cost and only `--approve`, the owner's yes for this track, pays for one Gemini `generateContent` request (design-thumbnail's `gemini-3.1-flash-image`, aspect ratio 16:9, about USD 0.07); without it the run is refused. ffmpeg scales and crops the image to fill exactly 1920x1080 as `videos/<n>/art/background.png`, and `art.json` records `{prompt, model, cost_usd, time, file}`. Needs `GEMINI_API_KEY` only for a new image, never printed; a missing key stops before any request.
+
+```bash
+# Prints JSON (file, prompt, image generated or cached, cost_usd, width, height); about USD 0.07 a new image
+uv run --env-file .env agentic/skills/content/make-track-video/scripts/visual.py art musiclab 120 --approve
+```
+
+`video` is local and makes no request. ffmpeg decodes `videos/<n>/versions/v<k>.wav` to mono at 22,050 Hz; `bands()` gives each frame at 30 fps its low (below 150 Hz), mid, and high (above 2 kHz) band energies, the RMS of each band split by one-pole low-pass filters, each normalised by its loudest frame to 0 to 1, written to `videos/<n>/bands.json` (`version`, `fps`, `frames`). The system Chrome, with render-video's settings, steps `references/visualizer.html` frame by frame: `art/background.png` full-bleed under a palette shade, a ring of mirrored bars (low at the bottom to high at the top, fast attack and slow release) around a violet glow pulsing with the low band, the `--title` in `name` warm white, and the channel name in the `suffix` colour, Space Grotesk embedded (render-video's fonts, `RENDER_FONTS`). Each frame goes as a JPEG straight into ffmpeg, so no frames are stored, which encodes H.264 (CRF 18) and muxes the WAV as AAC 384 kb/s 48 kHz into `videos/<n>/render/final.mp4`, 1920x1080, for the full track; a failed run leaves no `final.mp4`. `render/video.json` records the report and the time, so the hand-over uses the same title. A title over `title_max` or naming a `blocked_names` entry or a banned phrase is refused. A 4:12 track (7,576 frames) took about 8.6 minutes on the 8 GB machine, under 1.3 GB at its peak (ffmpeg).
+
+```bash
+# Prints JSON (file, version, title, width, height, fps, frames, seconds)
+uv run agentic/skills/content/make-track-video/scripts/visual.py video musiclab 120 --version v2 --title "Night Drive"
+```
+
+`handover` is local, makes no request, and uploads nothing. It reads the title and version from `videos/<n>/render/video.json`, written by `video`, so the title is never asked again, and the brief's `choices` and `traits`, and writes `videos/<n>/handover.md` for the owner: the video path `render/final.mp4`; the master WAV `versions/<version>.wav` to keep, as it carries the C2PA metadata and the MP4 does not; the title; a description (the title, a line with the BPM, key, and mood, the style traits, and "This music was generated with AI (Google Lyria 4).", with no artist names); and the YouTube Studio steps: upload the MP4, set Altered or synthetic content (AI use) to Yes, do not monetize, keep the master WAV. Refused: a title now over `title_max` or naming a blocked name or banned phrase, or a `blocked_names` entry or banned phrase anywhere in the hand-over. No rendered video (`render/final.mp4` or `render/video.json`) is bad input naming `visual.py video`; so is a missing master WAV.
+
+```bash
+# Prints JSON (file, video, master, version, title)
+uv run agentic/skills/content/make-track-video/scripts/visual.py handover musiclab 120
+```
+
+Exit codes: 0 written or reused, 1 a Gemini, ffmpeg, Chrome, font, or file error, a PNG not 1920x1080, or the key missing, 2 bad input (invalid or non-music channel, no `videos/<n>/`, no brief, no such version or background, an empty title, no rendered video or master WAV for `handover`), 3 refused (a blocked name, a new image without `--approve`, a title too long or naming a banned phrase, a blocked name or banned phrase in the hand-over), 4 blocked (HTTP 429 or a Gemini content block, naming the command to rerun; nothing written). The media tests (`tests/test_visual_media.py`, marker `media`) run the real ffmpeg on a 1376x768 image and check 1920x1080, and render a 3-second fixture track in Chrome and check a 1920x1080 MP4 of its length with audio whose loud frame differs from a silent one.
 
 ---
 

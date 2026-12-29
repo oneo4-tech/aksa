@@ -1,6 +1,7 @@
 """Tests for agentic/scripts/content_issue.py, against an in-memory GitHub and a tmp channel workspace."""
 
 import copy
+import itertools
 import json
 
 import content_issue as ci
@@ -447,6 +448,84 @@ def test_config_holds_the_agreed_stages_and_gates():
         "idea", "research", "script", "demo", "recording", "editing", "packaging", "review", "ready"
     ]  # fmt: skip
     assert config.gates == {1: "idea", 2: "demo", 3: "review"}
+    for kind in ("long-form", "short"):
+        assert config.path(kind) == ci.StagePath(config.stages, config.gates)
+
+
+# track (AC12)
+
+
+TRACK_STAGES = ["idea", "recording", "editing", "packaging", "review", "ready"]
+
+
+def test_config_holds_the_track_path_and_its_gates():
+    path = ci.load_config(ci.CONFIG, ci.FACTORY_CONFIG).path("track")
+    assert path.stages == TRACK_STAGES
+    assert path.gates == {1: "idea", 2: "recording", 3: "review"}
+
+
+def test_new_files_a_track_at_idea_with_its_folder(gh, tmp_path, channel):
+    assert run(gh, tmp_path, "new", "example", "--type", "track", "--title", "Night drive") == 0
+    assert sorted(gh.issues[1]["labels"]) == sorted(["kind:youtube", LABEL, "content-type:track", "youtube-stage:idea"])
+    assert gh.repo_labels["content-type:track"][0] == "f9e79f"
+    assert (channel / "videos" / "1").is_dir()
+
+
+def test_track_moves_through_its_stages_past_each_approved_gate(gh, tmp_path, channel):
+    video(gh, 5, kind="track", comments=[FILED])
+    for current, target in itertools.pairwise(TRACK_STAGES):
+        gate = {"idea": 1, "recording": 2, "review": 3}.get(current)
+        if gate:
+            assert run(gh, tmp_path, "stage", "5", target) == 3  # refused past the unapproved gate
+            assert stage_of(gh, 5) == [f"youtube-stage:{current}"]
+            assert run(gh, tmp_path, "gate", "5", str(gate), "--approve") == 0  # no citations needed
+        assert run(gh, tmp_path, "stage", "5", target) == 0
+        assert stage_of(gh, 5) == [f"youtube-stage:{target}"]
+    moves = [c for c in gh.issues[5]["comments"] if "->" in c]
+    assert moves == [f"YouTube: stage `{a}` -> `{b}`." for a, b in itertools.pairwise(TRACK_STAGES)]
+
+
+@pytest.mark.parametrize("target", ["research", "script", "demo"])
+def test_track_never_goes_through_research_script_or_demo(gh, tmp_path, target):
+    video(gh, 5, kind="track", comments=["YouTube: gate 1 approved."])
+    assert run(gh, tmp_path, "stage", "5", target) == 3
+    labelled(gh, 6, [], comments=["YouTube: gate 1 approved."])
+    gh.issues[6]["labels"] = [x.replace("long-form", "track") for x in gh.issues[6]["labels"]]
+    assert run(gh, tmp_path, "repair", "6", target) == 3
+    assert stage_of(gh, 5) == ["youtube-stage:idea"]
+    assert stage_of(gh, 6) == []
+
+
+def test_track_gate_2_is_decided_at_recording_not_demo(gh, tmp_path):
+    video(gh, 5, kind="track", stage="demo")
+    assert run(gh, tmp_path, "gate", "5", "2", "--approve") == 3
+    video(gh, 6, kind="track", stage="recording")
+    assert run(gh, tmp_path, "gate", "6", "2", "--request") == 0
+    assert "needs:owner" in gh.issues[6]["labels"]
+
+
+def test_status_resumes_a_track_on_its_own_path(gh, tmp_path, capsys):
+    video(gh, 5, kind="track", comments=["YouTube: gate 1 approved."])
+    row = status(gh, tmp_path, capsys, "5")
+    assert (row["type"], row["stage"], row["next"], row["gate"]) == ("track", "idea", "recording", None)
+    video(gh, 6, kind="track", stage="recording")
+    row = status(gh, tmp_path, capsys, "6")
+    assert (row["next"], row["gate"]) == ("editing", 2)
+
+
+def test_status_lists_tracks_with_the_channels_videos(gh, tmp_path, capsys, channel):
+    video(gh, 1, stage="script")
+    video(gh, 2, kind="track", stage="recording")
+    rows = status(gh, tmp_path, capsys, "--channel", "example")
+    assert [(row["number"], row["type"]) for row in rows] == [(2, "track"), (1, "long-form")]
+
+
+def test_config_refuses_a_type_gate_on_a_stage_the_type_skips(tmp_path):
+    text = ci.CONFIG.read_text().replace("2: recording", "2: demo", 1)
+    config = tmp_path / "content.yaml"
+    config.write_text(text)
+    with pytest.raises(ci.Error, match="track"):
+        ci.load_config(config, ci.FACTORY_CONFIG)
 
 
 # hours

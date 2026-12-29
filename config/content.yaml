@@ -8,6 +8,7 @@ labels:
   "kind:youtube": ["ff0000", "YouTube video, one issue per published video"]
   "content-type:long-form": ["c5def5", "YouTube video: a long-form tutorial"]
   "content-type:short": ["bfdadc", "YouTube video: a Short"]
+  "content-type:track": ["f9e79f", "YouTube video: a music track with its visualizer"]
   "youtube-stage:idea": ["ededed", "YouTube stage: the idea and its angle (gate 1)"]
   "youtube-stage:research": ["d4c5f9", "YouTube stage: research with citations"]
   "youtube-stage:script": ["c2e0c6", "YouTube stage: the script"]
@@ -24,6 +25,18 @@ gates:
   1: idea      # idea and angle
   2: demo      # researched script and demo plan
   3: review    # final video
+
+# Content types whose path differs from the full one above: the stages each skips,
+# and its own gates (gate -> the stage it closes). A type not listed takes every
+# stage and the gates above. The gate 2 citation check runs only for a type that
+# keeps the research stage.
+types:
+  track:
+    skips: [research, script, demo]
+    gates:
+      1: idea       # track brief
+      2: recording  # rendered track
+      3: review     # final video
 
 # The [color, description] of each channel:<name> label, created on demand from
 # the channel's labels.channel value; {name} is the channel's display name.

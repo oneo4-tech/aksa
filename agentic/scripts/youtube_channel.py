@@ -48,10 +48,25 @@ channel.yaml, the machine values every content script reads:
 
 A field marked optional may be absent; when present it is checked like the others.
 
-style-guide.md, the human rules every specialist reads, with one "## " section per
-heading in SECTIONS, spelled exactly.
+kind, optional: video (the default, the schema above) or music. A music channel keeps
+name, url, palette, loudness, labels, banned_phrases, title_max, branding, and the
+optional background as above, needs none of the other video fields, and adds:
 
-Content scripts import load(channel) and the pure writing checks banned_phrases(text, config)
+  style:                                 # the track style profile every brief is held to
+    bpm: [120, 124]                      # tempo range, low then high
+    minutes: [3, 5]                      # track length range, low then high
+    traits: ["four-on-the-floor soft round kick"]
+                                         # sound traits every prompt describes; each list
+    keys: ["A minor"]                    # below non-empty: the owner's choices per track
+    moods: ["euphoric"]
+    arcs: ["slow burn"]                  # energy arcs
+    leads: ["arpeggio"]                  # lead focuses
+  blocked_names: ["Artist Name"]         # names no brief, prompt, or lyrics may carry
+
+style-guide.md, the human rules every specialist reads, with one "## " section per
+heading in SECTIONS (MUSIC_SECTIONS for a music channel), spelled exactly.
+
+Content scripts import load(channel), whose Channel.kind is video or music, and the pure writing checks banned_phrases(text, config)
 (whole words, any case), phrases_in(text, phrases) (the same match for any list, such as
 narration_avoid_names), and title_ok(title, config) (at most title_max characters).
 
@@ -88,6 +103,17 @@ SECTIONS = [
     "Gate 2 checklist",
     "Gate 3 checklist",
 ]
+MUSIC_SECTIONS = [
+    "Sound",
+    "Arrangement",
+    "Prompt rules",
+    "Lyrics",
+    "Visual style",
+    "Metadata",
+    "Gate 1 checklist",
+    "Gate 2 checklist",
+    "Gate 3 checklist",
+]
 MEDIA = ["mp4", "mov", "webm", "wav", "mp3", "m4a", "png", "jpg", "jpeg", "gif", "webp"]
 GITIGNORE = ["# Generated media stays out of git; only text artifacts are committed."] + [f"*.{ext}" for ext in MEDIA]
 
@@ -112,6 +138,10 @@ class Channel:
     workspace: Path
     config: dict
     style: dict[str, str]  # section heading -> its text
+
+    @property
+    def kind(self) -> str:
+        return self.config.get("kind", "video")
 
 
 def _number(value) -> bool:
@@ -204,6 +234,16 @@ def _phrases(value) -> str | None:
     return None if isinstance(value, list) and all(isinstance(p, str) for p in value) else "must be a list of strings"
 
 
+def _choices(value) -> str | None:
+    ok = isinstance(value, list) and value and all(isinstance(c, str) and c.strip() for c in value)
+    return None if ok else "must be a non-empty list of non-empty strings"
+
+
+def _range(value) -> str | None:
+    ok = isinstance(value, list) and len(value) == 2 and all(_number(v) and v > 0 for v in value)
+    return None if ok and value[0] <= value[1] else "must be two numbers above 0, low then high, such as [120, 124]"
+
+
 @dataclass
 class Optional:
     """A field that may be absent: its check, or nested mapping, applies only when present."""
@@ -230,6 +270,25 @@ SCHEMA: dict = {
     "branding": {"wordmarks": _suffixes, "tagline": _text, "subline": _text, "backdrop_prompt": Optional(_text)},
     "background": Optional({"image": _image, "opacity": _opacity, "fit": Optional(_fit)}),
 }
+# A music channel: the fields brand-channel and content_issue.py read, the track style profile, and the artist
+# names a track brief, prompt, or lyrics must never carry.
+MUSIC_SCHEMA: dict = {
+    key: SCHEMA[key]
+    for key in ["name", "url", "palette", "loudness", "labels", "banned_phrases", "title_max", "branding", "background"]
+} | {
+    "style": {
+        "bpm": _range,
+        "minutes": _range,
+        "traits": _choices,
+        "keys": _choices,
+        "moods": _choices,
+        "arcs": _choices,
+        "leads": _choices,
+    },
+    "blocked_names": _phrases,
+}
+# Kind -> its config schema and style-guide headings; a channel without kind is a video channel.
+KINDS = {"video": (SCHEMA, SECTIONS), "music": (MUSIC_SCHEMA, MUSIC_SECTIONS)}
 
 
 def config_problems(data, schema: dict = SCHEMA, prefix: str = "") -> list[str]:
@@ -314,10 +373,16 @@ def load(channel: str, root: Path = REPO_ROOT) -> Channel:
     path = workspace(channel, root)
     problems = []
     config = None
+    schema, sections = KINDS["video"]
     try:
         config = yaml.safe_load((path / "channel.yaml").read_text())
-        problems += [f"channel.yaml: {p}" for p in config_problems(config)]
-        problems += [f"channel.yaml: {p}" for p in background_problems(config, path)]
+        kind = config.get("kind", "video") if isinstance(config, dict) else "video"
+        if kind in KINDS:
+            schema, sections = KINDS[kind]
+            problems += [f"channel.yaml: {p}" for p in config_problems(config, schema)]
+            problems += [f"channel.yaml: {p}" for p in background_problems(config, path)]
+        else:
+            problems.append(f"channel.yaml: kind: must be {' or '.join(KINDS)}")
     except FileNotFoundError:
         problems.append("channel.yaml: missing")
     except yaml.YAMLError as error:
@@ -328,7 +393,7 @@ def load(channel: str, root: Path = REPO_ROOT) -> Channel:
     except FileNotFoundError:
         problems.append("style-guide.md: missing; every channel needs one")
     else:
-        problems += [f"style-guide.md: section '## {s}' missing" for s in SECTIONS if s not in style]
+        problems += [f"style-guide.md: section '## {s}' missing" for s in sections if s not in style]
     if problems:
         raise ChannelError(f"channel {channel} at {path.relative_to(root)}:\n  " + "\n  ".join(problems))
     return Channel(channel, path, config, style)
