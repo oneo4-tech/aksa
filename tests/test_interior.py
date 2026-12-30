@@ -11,9 +11,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-import anthropic
 import ezdxf
-import httpx2
 import matplotlib.image
 import numpy as np
 import pymupdf
@@ -833,7 +831,6 @@ class Checks:
 def checks(monkeypatch) -> Checks:
     fake = Checks()
     monkeypatch.setattr(ai, "check_image", fake)
-    monkeypatch.setenv(ai.CHECK_KEY, "fake-key-not-real")
     return fake
 
 
@@ -949,12 +946,12 @@ def test_ai_requests_again_only_the_images_of_a_changed_room(images, tmp_path, c
     assert "4 AI images to make: 1 mood, 1 room top view, 1 floor top view, 1 3D repaint" in capsys.readouterr().err
 
 
-def test_ai_fails_clearly_without_the_gemini_key(images, tmp_path, monkeypatch, capsys):
+def test_ai_fails_clearly_without_the_gemini_key_before_any_paid_call(images, checks, tmp_path, monkeypatch, capsys):
     furnished(tmp_path)
     monkeypatch.delenv(ai.KEY_VARIABLE)
     assert run_ai(tmp_path, "--yes") == 1
     assert "GEMINI_API_KEY" in capsys.readouterr().err
-    assert images.requests == []
+    assert images.requests == [] and checks.calls == []
 
 
 def test_ai_refuses_without_layouts(images, tmp_path, capsys):
@@ -1051,45 +1048,49 @@ def test_ai_verifies_each_image_and_falls_back(policy, requests, flagged, images
         assert ("Flagged" in words and all(d in words for d in DIFFERENCES)) == flagged
 
 
-def test_ai_fails_clearly_without_the_anthropic_key_before_any_paid_call(images, checks, tmp_path, monkeypatch, capsys):
-    furnished(tmp_path)
-    monkeypatch.delenv(ai.CHECK_KEY)
-    capsys.readouterr()
-    assert run_ai(tmp_path, "--yes") == 1
-    assert "ANTHROPIC_API_KEY" in capsys.readouterr().err
-    assert images.requests == [] and checks.calls == []
+class Answer(io.BytesIO):
+    """A stand-in for the HTTP response urlopen returns: a JSON body, usable as a context manager."""
+
+    def __init__(self, body: dict):
+        super().__init__(json.dumps(body).encode())
 
 
-def test_check_image_asks_claude_for_the_differences_and_returns_them(monkeypatch):
-    """The one Claude call, answered by a stand-in transport: both images and the expected pieces go in, the
-    model is CHECK_MODEL, and the differences come back as a list."""
+def test_check_image_asks_gemini_for_the_differences_and_returns_them(monkeypatch):
+    """The one Gemini check call, answered by a stand-in for urlopen, no network: both images and the expected
+    pieces go to CHECK_MODEL in JSON mode with the key in the header only, and the differences come back."""
     sent = []
 
-    def answer(request):
-        sent.append(json.loads(request.content))
+    def urlopen(request, timeout):
+        sent.append(request)
         text = json.dumps({"differences": DIFFERENCES})
-        return httpx2.Response(
-            200,
-            json={
-                "id": "msg_test",
-                "type": "message",
-                "role": "assistant",
-                "model": ai.CHECK_MODEL,
-                "content": [{"type": "text", "text": text}],
-                "stop_reason": "end_turn",
-                "stop_sequence": None,
-                "usage": {"input_tokens": 1, "output_tokens": 1},
-            },
-        )
+        return Answer({"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}]})
 
-    client = anthropic.Anthropic(
-        api_key="fake-key-not-real", http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(answer))
-    )
-    monkeypatch.setattr(ai, "claude", lambda: client)
+    monkeypatch.setattr(ai.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
     assert ai.check_image(FIRST, RETRIED, "a dresser 1200 x 450 mm") == DIFFERENCES
-    [body] = sent
-    assert body["model"] == ai.CHECK_MODEL
-    blocks = body["messages"][0]["content"]
-    images_sent = [b["source"]["data"] for b in blocks if b["type"] == "image"]
+    [request] = sent
+    assert request.full_url == f"{ai.API}/{ai.CHECK_MODEL}:generateContent"
+    assert request.get_header("X-goog-api-key") == "fake-key-not-real"
+    body = json.loads(request.data)
+    assert "fake-key-not-real" not in json.dumps(body)
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    assert body["generationConfig"]["responseJsonSchema"] == ai.DIFFERENCES_SCHEMA
+    parts = body["contents"][0]["parts"]
+    images_sent = [p["inlineData"]["data"] for p in parts if "inlineData" in p]
     assert images_sent == [base64.b64encode(FIRST).decode(), base64.b64encode(RETRIED).decode()]
-    assert any("a dresser 1200 x 450 mm" in b.get("text", "") for b in blocks)
+    assert any("a dresser 1200 x 450 mm" in p.get("text", "") for p in parts)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "MAX_TOKENS"}]},
+        {"candidates": [{"content": {"parts": [{"text": "not json"}]}, "finishReason": "STOP"}]},
+        {"promptFeedback": {"blockReason": "OTHER"}},
+    ],
+)
+def test_check_image_refuses_an_answer_without_differences(answer, monkeypatch):
+    monkeypatch.setattr(ai.urllib.request, "urlopen", lambda request, timeout: Answer(answer))
+    monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
+    with pytest.raises(ai.PlanError, match="Gemini check"):
+        ai.check_image(None, FIRST, "a dresser")

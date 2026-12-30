@@ -56,7 +56,7 @@ brew install libredwg
 brew install --cask blender
 ```
 
-Their optional AI images need `GEMINI_API_KEY` in `.env`, and `ANTHROPIC_API_KEY` for the independent check of each image.
+Their optional AI images, and the independent Gemini check of each image, need `GEMINI_API_KEY` in `.env`.
 
 The Knowledge Base (`.kb`) is its own git repository with `inbox/`, `raw/`, `wiki/`, and `outputs/`; see `agentic/rules/knowledge.md`.
 

@@ -13,10 +13,10 @@ when it still differs keeps the exact image (the plan render or Blender render i
 with the differences (AC13). A mood image has no exact source: it is checked against its room, size, and
 piece list only, and its fallback is its room's to-scale plan render. request_image(prompt, image) is a
 Gemini generateContent request (MODEL, responseModalities IMAGE); check_image(source, candidate, expected)
-is a vision call to CHECK_MODEL, a Claude model and so another family than the generator, which does not
-share its blind spots. Tests stub both. The keys are the GEMINI_API_KEY and ANTHROPIC_API_KEY environment
-variables (uv run --env-file .env), both checked before any paid call, sent only in request headers and
-never printed.
+is a separate generateContent vision call to CHECK_MODEL, a Gemini text model (owner's choice, 2026-12-30),
+with its own prompt that never sees the generator's prompt, answering JSON. Tests stub both. The key is the
+GEMINI_API_KEY environment variable (uv run --env-file .env), checked before any paid call, sent only in
+request headers and never printed.
 
 Images are kept under work/, mood images in mood/, top views in ai-top/, repaints in ai-3d/, each
 in a folder per variant and named by its floor, room, and a hash of its prompt and source file (whose
@@ -38,22 +38,17 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-import anthropic
 from plan import NeedsOwner, PlanError
 
 MODEL = "gemini-3.1-flash-image"
-GENERATE = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+API = "https://generativelanguage.googleapis.com/v1beta/models"
 KEY_VARIABLE = "GEMINI_API_KEY"
 PRICE_USD = 0.07  # one Gemini 3.1 Flash Image image; the model has no free tier
 RETRIES = 2  # the independent check requests an image again at most this often (AC13)
 TIMEOUT_SECONDS = 180
-CHECK_MODEL = "claude-opus-5-5"  # the independent verifier: Anthropic's default model, the most reliable eye
-CHECK_KEY = "ANTHROPIC_API_KEY"
-CHECK_USD = 0.06  # one check, estimated: two images of about 2,300 tokens each at USD 4 per million in, and
-# about 2,000 tokens of thinking and answer at USD 20 per million out; measured on the owner's run (AC12)
-CHECK_EFFORT = "high"  # a careful comparison is the check's whole job
-CHECK_MAX_TOKENS = 16000
-FALLBACK_BETA = "server-side-fallback-2026-07-01"  # a declined check reruns on a fallback model, not fails
+CHECK_MODEL = "gemini-4-carbon"  # the independent verifier: Google's "most capable reasoning model" (pricing page)
+CHECK_USD = 0.05  # one check, an estimate, not measured: two images of 1,120 tokens each and about 400 tokens of
+# text at USD 4 per million in, and about 2,000 tokens of thinking and answer at USD 20 per million out
 MEDIA = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg"}
 TYPES = {b"\x89PNG": ".png", b"\xff\xd8\xff": ".jpg"}  # the image formats kept, by their first bytes
 ASPECTS = {"1:1": 1, "4:3": 4 / 3, "3:4": 3 / 4, "3:2": 3 / 2, "2:3": 2 / 3, "16:9": 16 / 9, "9:16": 9 / 16}
@@ -258,46 +253,47 @@ def aspect(png: bytes | None) -> str:
     return min(ASPECTS, key=lambda name: abs(ASPECTS[name] - ratio) / ASPECTS[name])
 
 
-def request_image(prompt: str, image: bytes | None = None) -> bytes:
-    """One generateContent call for one image, from prompt alone or from prompt and a PNG to redraw; its
-    bytes. The key goes only in the request header."""
-    parts = [{"text": prompt}]
-    if image is not None:
-        parts.insert(0, {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(image).decode()}})
-    body = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect(image)}},
-    }
+def generate_content(model: str, body: dict, who: str) -> dict:
+    """One generateContent call to model; its answer. The key goes only in the request header. Raises
+    PlanError naming who on an HTTP, network, or JSON error."""
     headers = {"Content-Type": "application/json", "x-goog-api-key": os.environ[KEY_VARIABLE]}
-    request = urllib.request.Request(GENERATE, json.dumps(body).encode(), headers)
+    request = urllib.request.Request(f"{API}/{model}:generateContent", json.dumps(body).encode(), headers)
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            answer = json.load(response)
+            return json.load(response)
     except urllib.error.HTTPError as error:
         try:
             message = json.loads(error.read())["error"]["message"]
         except (ValueError, KeyError, TypeError):
             message = error.reason
-        raise PlanError(f"Gemini: HTTP {error.code}: {message}") from None
+        raise PlanError(f"{who}: HTTP {error.code}: {message}") from None
     except (urllib.error.URLError, TimeoutError) as error:
-        raise PlanError(f"Gemini: {getattr(error, 'reason', error)}") from None
+        raise PlanError(f"{who}: {getattr(error, 'reason', error)}") from None
     except json.JSONDecodeError:
-        raise PlanError("Gemini: the answer is not JSON") from None
+        raise PlanError(f"{who}: the answer is not JSON") from None
+
+
+def image_part(data: bytes) -> dict:
+    media = next((m for head, m in MEDIA.items() if data.startswith(head)), "image/png")
+    return {"inlineData": {"mimeType": media, "data": base64.b64encode(data).decode()}}
+
+
+def request_image(prompt: str, image: bytes | None = None) -> bytes:
+    """One generateContent call for one image, from prompt alone or from prompt and a PNG to redraw; its
+    bytes."""
+    parts = [{"text": prompt}]
+    if image is not None:
+        parts.insert(0, image_part(image))
+    body = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect(image)}},
+    }
+    answer = generate_content(MODEL, body, "Gemini")
     try:
         found = [p for c in answer.get("candidates", []) for p in c["content"]["parts"] if "inlineData" in p]
         return base64.b64decode(found[0]["inlineData"]["data"], validate=True)
     except (IndexError, KeyError, TypeError, AttributeError, binascii.Error):
         raise PlanError("Gemini answered with no image") from None
-
-
-def claude() -> anthropic.Anthropic:
-    """The Claude client; it reads ANTHROPIC_API_KEY from the environment."""
-    return anthropic.Anthropic()
-
-
-def image_block(data: bytes) -> dict:
-    media = next((m for head, m in MEDIA.items() if data.startswith(head)), "image/png")
-    return {"type": "image", "source": {"type": "base64", "media_type": media, "data": base64.b64encode(data).decode()}}
 
 
 def check_text(expected: str, sourced: bool) -> str:
@@ -324,35 +320,29 @@ DIFFERENCES_SCHEMA = {
 
 
 def check_image(source_png: bytes | None, candidate_png: bytes, expected: str) -> list[str]:
-    """The independent check of an AI image: one CHECK_MODEL vision call comparing candidate_png with its exact
-    source (None for a mood image) and what it should show; the differences in pieces, positions, walls,
-    doors, and windows, empty when it matches. Raises PlanError on an API error or a declined answer."""
-    content = [{"type": "text", "text": "The exact source image:"}, image_block(source_png)] if source_png else []
-    content += [
-        {"type": "text", "text": "The AI image to check:"},
-        image_block(candidate_png),
-        {"type": "text", "text": check_text(expected, source_png is not None)},
+    """The independent check of an AI image: one CHECK_MODEL generateContent call comparing candidate_png with
+    its exact source (None for a mood image) and what it should show, never the generator's prompt; the
+    differences in pieces, positions, walls, doors, and windows, empty when it matches. Raises PlanError on an
+    API error or an answer without a list of differences."""
+    parts = [{"text": "The exact source image:"}, image_part(source_png)] if source_png else []
+    parts += [
+        {"text": "The AI image to check:"},
+        image_part(candidate_png),
+        {"text": check_text(expected, source_png is not None)},
     ]
+    body = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": DIFFERENCES_SCHEMA},
+    }
+    answer = generate_content(CHECK_MODEL, body, "Gemini check")
     try:
-        response = claude().beta.messages.create(
-            model=CHECK_MODEL,
-            max_tokens=CHECK_MAX_TOKENS,
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-            output_config={"effort": CHECK_EFFORT, "format": {"type": "json_schema", "schema": DIFFERENCES_SCHEMA}},
-            messages=[{"role": "user", "content": content}],
-        )
-    except anthropic.APIStatusError as error:
-        raise PlanError(f"Claude check: HTTP {error.status_code}: {error.message}") from None
-    except anthropic.APIConnectionError as error:
-        raise PlanError(f"Claude check: {error}") from None
-    if response.stop_reason != "end_turn":
-        raise PlanError(f"Claude check stopped without an answer: {response.stop_reason}")
-    try:
-        text = next(block.text for block in response.content if block.type == "text")
+        [candidate] = answer["candidates"]
+        if candidate.get("finishReason") != "STOP":
+            raise PlanError(f"Gemini check stopped without an answer: {candidate.get('finishReason')}")
+        text = "".join(p["text"] for p in candidate["content"]["parts"] if "text" in p and not p.get("thought"))
         return [str(difference) for difference in json.loads(text)["differences"]]
-    except (StopIteration, ValueError, KeyError, TypeError):
-        raise PlanError("Claude check answered without a list of differences") from None
+    except (ValueError, KeyError, TypeError):
+        raise PlanError("Gemini check answered without a list of differences") from None
 
 
 def retry_prompt(prompt: str, differences: list[str]) -> str:
@@ -421,9 +411,8 @@ def generate(every: list[Job], yes: bool) -> str:
     fresh = [j for j in todo if not made(j.stem)]
     if not yes:
         raise NeedsOwner(question(todo, fresh, every))
-    for key in (KEY_VARIABLE, CHECK_KEY):
-        if not os.environ.get(key):
-            raise PlanError(f"{key} is not set: put it in .env and run with uv run --env-file .env")
+    if not os.environ.get(KEY_VARIABLE):
+        raise PlanError(f"{KEY_VARIABLE} is not set: put it in .env and run with uv run --env-file .env")
     requests = checks = 0
     flagged = []
     for j in todo:
