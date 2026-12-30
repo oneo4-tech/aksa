@@ -45,7 +45,9 @@ API = "https://generativelanguage.googleapis.com/v1beta/models"
 KEY_VARIABLE = "GEMINI_API_KEY"
 PRICE_USD = 0.07  # one Gemini 3.1 Flash Image image; the model has no free tier
 RETRIES = 2  # the independent check requests an image again at most this often (AC13)
-TIMEOUT_SECONDS = 180
+TIMEOUT_SECONDS = 180  # one image request
+CHECK_TIMEOUT_SECONDS = 600  # one check: the reasoning model thinks before it answers, and one took over 180 s
+TRIES = 2  # a call that times out or loses its connection is sent again once
 CHECK_MODEL = "gemini-4-carbon"  # the independent verifier: Google's "most capable reasoning model" (pricing page)
 CHECK_USD = 0.05  # one check, an estimate, not measured: two images of 1,120 tokens each and about 400 tokens of
 # text at USD 4 per million in, and about 2,000 tokens of thinking and answer at USD 20 per million out
@@ -253,24 +255,30 @@ def aspect(png: bytes | None) -> str:
     return min(ASPECTS, key=lambda name: abs(ASPECTS[name] - ratio) / ASPECTS[name])
 
 
-def generate_content(model: str, body: dict, who: str) -> dict:
-    """One generateContent call to model; its answer. The key goes only in the request header. Raises
-    PlanError naming who on an HTTP, network, or JSON error."""
+def generate_content(model: str, body: dict, who: str, timeout: float) -> dict:
+    """One generateContent call to model; its answer. The key goes only in the request header. A timeout or
+    connection error sends it again, up to TRIES in all. Raises PlanError naming who on an HTTP error, on a
+    network error after TRIES, or on an answer that is not JSON."""
     headers = {"Content-Type": "application/json", "x-goog-api-key": os.environ[KEY_VARIABLE]}
-    request = urllib.request.Request(f"{API}/{model}:generateContent", json.dumps(body).encode(), headers)
-    try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return json.load(response)
-    except urllib.error.HTTPError as error:
+    data = json.dumps(body).encode()
+    tries = 0
+    while True:
+        tries += 1
+        request = urllib.request.Request(f"{API}/{model}:generateContent", data, headers)
         try:
-            message = json.loads(error.read())["error"]["message"]
-        except (ValueError, KeyError, TypeError):
-            message = error.reason
-        raise PlanError(f"{who}: HTTP {error.code}: {message}") from None
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise PlanError(f"{who}: {getattr(error, 'reason', error)}") from None
-    except json.JSONDecodeError:
-        raise PlanError(f"{who}: the answer is not JSON") from None
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            try:
+                message = json.loads(error.read())["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                message = error.reason
+            raise PlanError(f"{who}: HTTP {error.code}: {message}") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            if tries == TRIES:
+                raise PlanError(f"{who}: {getattr(error, 'reason', error)} after {TRIES} tries") from None
+        except json.JSONDecodeError:
+            raise PlanError(f"{who}: the answer is not JSON") from None
 
 
 def image_part(data: bytes) -> dict:
@@ -288,7 +296,7 @@ def request_image(prompt: str, image: bytes | None = None) -> bytes:
         "contents": [{"parts": parts}],
         "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": aspect(image)}},
     }
-    answer = generate_content(MODEL, body, "Gemini")
+    answer = generate_content(MODEL, body, "Gemini", TIMEOUT_SECONDS)
     try:
         found = [p for c in answer.get("candidates", []) for p in c["content"]["parts"] if "inlineData" in p]
         return base64.b64decode(found[0]["inlineData"]["data"], validate=True)
@@ -334,7 +342,7 @@ def check_image(source_png: bytes | None, candidate_png: bytes, expected: str) -
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": DIFFERENCES_SCHEMA},
     }
-    answer = generate_content(CHECK_MODEL, body, "Gemini check")
+    answer = generate_content(CHECK_MODEL, body, "Gemini check", CHECK_TIMEOUT_SECONDS)
     try:
         [candidate] = answer["candidates"]
         if candidate.get("finishReason") != "STOP":

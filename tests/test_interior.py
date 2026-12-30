@@ -1094,3 +1094,56 @@ def test_check_image_refuses_an_answer_without_differences(answer, monkeypatch):
     monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
     with pytest.raises(ai.PlanError, match="Gemini check"):
         ai.check_image(None, FIRST, "a dresser")
+
+
+def timed_out() -> TimeoutError:
+    return TimeoutError("The read operation timed out")
+
+
+def reset() -> ai.urllib.error.URLError:
+    return ai.urllib.error.URLError(ConnectionResetError("connection reset by peer"))
+
+
+@pytest.mark.parametrize("failure", [timed_out, reset])
+def test_check_image_tries_again_once_after_a_timeout_or_connection_error(failure, monkeypatch):
+    """A slow or dropped check (R2, 2026-12-30: one timed out and failed the owner's run) gets its own longer
+    timeout and is sent again once; a second failure stops naming it."""
+    timeouts = []
+    answer = {"candidates": [{"content": {"parts": [{"text": '{"differences": []}'}]}, "finishReason": "STOP"}]}
+
+    def urlopen(request, timeout):
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            raise failure()
+        return Answer(answer)
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
+    assert ai.check_image(None, FIRST, "a dresser") == []
+    assert timeouts == [ai.CHECK_TIMEOUT_SECONDS] * 2 and ai.CHECK_TIMEOUT_SECONDS > ai.TIMEOUT_SECONDS
+
+    def never(request, timeout):
+        timeouts.append(timeout)
+        raise failure()
+
+    timeouts.clear()
+    monkeypatch.setattr(ai.urllib.request, "urlopen", never)
+    with pytest.raises(ai.PlanError, match="Gemini check: .*after 2 tries"):
+        ai.check_image(None, FIRST, "a dresser")
+    assert len(timeouts) == 2
+
+
+def test_request_image_tries_again_once_after_a_timeout(monkeypatch):
+    calls = []
+    answer = {"candidates": [{"content": {"parts": [{"inlineData": {"data": base64.b64encode(FIRST).decode()}}]}}]}
+
+    def urlopen(request, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise timed_out()
+        return Answer(answer)
+
+    monkeypatch.setattr(ai.urllib.request, "urlopen", urlopen)
+    monkeypatch.setenv(ai.KEY_VARIABLE, "fake-key-not-real")
+    assert ai.request_image("a room") == FIRST
+    assert calls == [ai.TIMEOUT_SECONDS] * 2
