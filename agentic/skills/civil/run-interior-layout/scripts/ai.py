@@ -1,9 +1,9 @@
 """The portfolio's AI images, all behind one owner yes per run (#66).
 
-Per variant: a photoreal mood image of each furnished room (text to image); an AI top view of each
-furnished room and of each floor, redrawn from the to-scale plan render of portfolio.plan_renders;
-and an AI repaint of each Blender room view of render3d.views (both image to image). jobs() plans
-them all, and generate() asks one question for all of them: without yes it raises NeedsOwner with
+Per variant: a photoreal mood image of each furnished room (text to image) and an AI repaint of each
+Blender room view of render3d.views (image to image). AI top views were dropped by the owner on 2026-12-30,
+after every one on the owner's run failed its check; top views already made in work/ai-top/ are ignored.
+jobs() plans them all, and generate() asks one question for all of them: without yes it raises NeedsOwner with
 the count by kind and the cost, about PRICE_USD each, and the ceiling with up to RETRIES verifier
 retries each, and requests nothing.
 
@@ -11,14 +11,14 @@ Each image is made by make(job), the one place an image is made: it requests the
 check_image against its exact source, requests it again naming the differences at most RETRIES times, and
 when it still differs keeps the exact image (the plan render or Blender render it was made from) flagged
 with the differences (AC13). A mood image has no exact source: it is checked against its room, size, and
-piece list only, and its fallback is its room's to-scale plan render. request_image(prompt, image) is a
+piece list only, and its fallback is its room's to-scale plan render of portfolio.plan_renders. request_image(prompt, image) is a
 Gemini generateContent request (MODEL, responseModalities IMAGE); check_image(source, candidate, expected)
 is a separate generateContent vision call to CHECK_MODEL, a Gemini text model (owner's choice, 2026-12-30),
 with its own prompt that never sees the generator's prompt, answering JSON. Tests stub both. The key is the
 GEMINI_API_KEY environment variable (uv run --env-file .env), checked before any paid call, sent only in
 request headers and never printed.
 
-Images are kept under work/, mood images in mood/, top views in ai-top/, repaints in ai-3d/, each
+Images are kept under work/, mood images in mood/, repaints in ai-3d/, each
 in a folder per variant and named by its floor, room, and a hash of its prompt and source file (whose
 name is itself a hash of what it shows), saved as soon as each is paid for, with its check result beside it in <stem>.check.json (the model, the
 differences left, and the requests and checks it took). An image whose prompt and source are unchanged and
@@ -55,8 +55,8 @@ MEDIA = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg"}
 TYPES = {b"\x89PNG": ".png", b"\xff\xd8\xff": ".jpg"}  # the image formats kept, by their first bytes
 ASPECTS = {"1:1": 1, "4:3": 4 / 3, "3:4": 3 / 4, "3:2": 3 / 2, "2:3": 2 / 3, "16:9": 16 / 9, "9:16": 9 / 16}
 WALLS = {"N": "north", "E": "east", "S": "south", "W": "west"}
-KINDS = {"mood": "mood", "room": "room top view", "floor": "floor top view", "repaint": "3D repaint"}
-FOLDERS = {"mood": "mood", "room": "ai-top", "floor": "ai-top", "repaint": "ai-3d"}
+KINDS = {"mood": "mood", "repaint": "3D repaint"}
+FOLDERS = {"mood": "mood", "repaint": "ai-3d"}
 KEEP = (
     "Keep every wall, door, window, and opening, and every piece of furniture exactly where it is, at exactly"
     " the same size, shape, and orientation; add no furniture, move nothing, and keep the framing."
@@ -65,14 +65,14 @@ KEEP = (
 
 @dataclass(frozen=True)
 class Job:
-    """One AI image: its kind, where it goes (variant name, floor number from 1, room name or None for the
-    floor), its prompt, its exact source image (None for a mood image), its file stem, what the check expects
+    """One AI image: its kind, where it goes (variant name, floor number from 1, room name), its
+    prompt, its exact source image (None for a mood image), its file stem, what the check expects
     it to show, and the exact image kept when it fails its check (the source, or a mood image's room plan)."""
 
     kind: str
     variant: str
     floor: int
-    room: str | None
+    room: str
     prompt: str
     source: Path | None
     stem: Path
@@ -119,16 +119,6 @@ def mood_prompt(room: dict, outline, style: dict) -> str:
     )
 
 
-def top_view_prompt(what: str, items: list[dict], style: dict) -> str:
-    """The request redrawing the to-scale plan render of what (a room or a floor) as a rendered top view."""
-    return (
-        f"Redraw this furnished architectural floor plan of {what} as an illustrative photoreal top-down rendered"
-        f" plan, like a premium interior design brochure. {KEEP} Furniture, width x depth: {pieces(items)}."
-        f" Style: {style['name']}, {style['look']}; palette {palette(style)}; soft daylight from above, subtle"
-        " contact shadows. No text, no labels, no people."
-    )
-
-
 def repaint_prompt(room: dict, style: dict) -> str:
     """The request repainting the Blender view of a room as a photoreal visualisation from the same camera."""
     return (
@@ -159,7 +149,7 @@ def expected_mood(room: dict, outline) -> str:
 def job(
     work: Path,
     kind: str,
-    where: tuple[str, int, str | None],
+    where: tuple[str, int, str],
     prompt: str,
     source: Path | None,
     expected: str,
@@ -168,33 +158,25 @@ def job(
     variant, floor, room = where
     key = prompt if source is None else f"{prompt}\n{source.name}"
     digest = hashlib.sha256(key.encode()).hexdigest()[:12]
-    name = "-".join([f"floor-{floor}", *([slug(room)] if room else []), digest])
+    name = f"floor-{floor}-{slug(room)}-{digest}"
     stem = work / FOLDERS[kind] / slug(variant) / name
     return Job(kind, variant, floor, room, prompt, source, stem, expected, exact)
 
 
 def jobs(plan: dict, layouts: dict, renders: dict, plans: dict, work: Path) -> list[Job]:
-    """Every AI image of the run. renders: the Blender views of render3d.views, plans:
-    the plan renders of portfolio.plan_renders, both by (variant name, floor number from 1, room name or
-    None for the floor)."""
+    """Every AI image of the run. renders: the Blender room views of render3d.views, plans: the room plan
+    renders of portfolio.plan_renders (a mood image's fallback), both by (variant name, floor number from 1,
+    room name)."""
     found = []
     for variant in layouts["variants"]:
         name, style = variant["name"], variant["style"]
         for number, (floor, furnished) in enumerate(zip(plan["floors"], variant["floors"]), 1):
             outlines = {room["name"]: room["outline"] for room in floor["rooms"]}
-            items = [item for room in furnished["rooms"] for item in room["items"]]
-            key = (name, number, None)
-            prompt = top_view_prompt(f"floor {number}", items, style)
-            expected = expected_view(f"a top view of floor {number}", items)
-            found.append(job(work, "floor", key, prompt, plans[key], expected, plans[key]))
             for room in furnished["rooms"]:
                 key = (name, number, room["name"])
                 outline = outlines[room["name"]]
                 prompt = mood_prompt(room, outline, style)
                 found.append(job(work, "mood", key, prompt, None, expected_mood(room, outline), plans[key]))
-                prompt = top_view_prompt(f"the room {room['name']}", room["items"], style)
-                expected = expected_view(f"a top view of the room {room['name']}", room["items"])
-                found.append(job(work, "room", key, prompt, plans[key], expected, plans[key]))
                 expected = expected_view(
                     f"a 3D view of the room {room['name']} from the source's camera", room["items"]
                 )
@@ -221,13 +203,13 @@ def checked(j: Job) -> dict | None:
     return None
 
 
-def current(every: list[Job]) -> dict[tuple[str, str, int, str | None], Path]:
+def current(every: list[Job]) -> dict[tuple[str, str, int, str], Path]:
     """The checked images made from the current prompts and sources, by kind, variant name, floor number, and
     room."""
     return {(j.kind, j.variant, j.floor, j.room): made(j.stem) for j in every if checked(j)}
 
 
-def flags(every: list[Job]) -> dict[tuple[str, str, int, str | None], list[str]]:
+def flags(every: list[Job]) -> dict[tuple[str, str, int, str], list[str]]:
     """The differences of each current image that failed its check and so is its exact image, keyed as current."""
     return {
         (j.kind, j.variant, j.floor, j.room): found["differences"]
@@ -241,7 +223,7 @@ def usd(count: int, each: float = PRICE_USD) -> str:
 
 
 def counted(todo: list[Job]) -> str:
-    """The count of images, and of each kind, as '20 AI images to make: 6 mood, 6 room top view'."""
+    """The count of images, and of each kind, as '12 AI images to make: 6 mood, 6 3D repaint'."""
     kinds = [f"{n} {label}" for kind, label in KINDS.items() if (n := sum(j.kind == kind for j in todo))]
     return f"{len(todo)} AI image{'s' if len(todo) != 1 else ''} to make: {', '.join(kinds)}"
 
@@ -428,8 +410,7 @@ def generate(every: list[Job], yes: bool) -> str:
         keep(j, result)
         requests, checks = requests + result.requests, checks + result.checks
         if result.differences:
-            where = f"{j.variant} floor {j.floor}" + (f" {j.room}" if j.room else "")
-            flagged.append(f"{KINDS[j.kind]}, {where}: " + "; ".join(result.differences))
+            flagged.append(f"{KINDS[j.kind]}, {j.variant} floor {j.floor} {j.room}: " + "; ".join(result.differences))
     summary = (
         f"wrote {len(todo)} AI image{'s' if len(todo) != 1 else ''} to work/: {requests} requested, about"
         f" {usd(requests)}; {checks} checks by {CHECK_MODEL}, about {usd(checks, CHECK_USD)}"

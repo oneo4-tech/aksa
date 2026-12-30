@@ -846,7 +846,7 @@ def run_ai(root: Path, *flags: str, step: str = "ai") -> int:
     return interior.main([step, "flat", *flags], root=root)
 
 
-AI_PAGES = ("mood image", "AI top view", "AI 3D view")
+AI_PAGES = ("mood image", "AI 3D view")
 
 
 def page_titles(path: Path) -> list[str]:
@@ -858,30 +858,28 @@ def page_titles(path: Path) -> list[str]:
 
 @pytest.mark.parametrize("step", ["ai", "mood"])
 def test_ai_requests_every_image_only_with_one_yes(step, images, tmp_path, capsys):
-    """Per variant of the two-bedroom plan (3 furnished rooms, 1 floor): 3 mood images, 3 room and 1 floor
-    AI top views from the to-scale plan renders, and 3 AI repaints of the Blender room views: 20 in all,
-    asked for in one question with the count and the cost, verifier retries included."""
+    """Per variant of the two-bedroom plan (3 furnished rooms, 1 floor): 3 mood images and 3 AI repaints of the
+    Blender room views, 12 in all, asked for in one question with the count and the cost, verifier retries
+    included. No AI top views (dropped by the owner, 2026-12-30)."""
     path = furnished(tmp_path)
     capsys.readouterr()
     assert run_ai(tmp_path, step=step) == 3
     err = capsys.readouterr().err
-    assert "20 AI images" in err and "6 mood, 6 room top view, 2 floor top view, 6 3D repaint" in err
-    assert "USD 0.07 each" in err and "USD 1.40" in err and "USD 4.20" in err and "2 verifier retries" in err
+    assert "12 AI images to make: 6 mood, 6 3D repaint." in err
+    assert "USD 0.07 each" in err and "USD 0.84" in err and "USD 2.52" in err and "2 verifier retries" in err
     assert f"checked by {ai.CHECK_MODEL}" in err and f"USD {ai.CHECK_USD:.2f} per check" in err
-    assert f"20 checks, USD {20 * ai.CHECK_USD:.2f}" in err and f"60 checks, USD {60 * ai.CHECK_USD:.2f}" in err
+    assert f"12 checks, USD {12 * ai.CHECK_USD:.2f}" in err and f"36 checks, USD {36 * ai.CHECK_USD:.2f}" in err
     assert "--yes" in err and err.count("needs the owner") == 1
     assert images.requests == []
     work = tmp_path / ".projects/civil/flat/work"
     assert not any((work / folder).exists() for folder in ("mood", "ai-top", "ai-3d"))
 
     assert run_ai(tmp_path, "--yes", step=step) == 0
-    assert "wrote 20 AI images" in (out := capsys.readouterr().out) and "USD 1.40" in out
-    assert len(images.requests) == 20
+    assert "wrote 12 AI images" in (out := capsys.readouterr().out) and "USD 0.84" in out
+    assert len(images.requests) == 12 and not (work / "ai-top").exists()
     renders = {png.read_bytes() for png in (work / "3d").glob("*.png")}
-    plans = {png.read_bytes() for png in (work / "2d").glob("*.png")}
     sent = [image for _, image in images.requests if image is not None]
-    assert len(sent) == 14 and all(image in renders | plans for image in sent)
-    assert sum(image in plans for image in sent) == 8
+    assert len(sent) == 6 and all(image in renders for image in sent)
     for variant in layouts(tmp_path)["variants"]:
         for room in (room for floor in variant["floors"] for room in floor["rooms"]):
             [prompt] = [
@@ -893,13 +891,18 @@ def test_ai_requests_every_image_only_with_one_yes(step, images, tmp_path, capsy
             for item in room["items"]:
                 assert f"{item['name']} {item['size'][0]} x {item['size'][1]}" in prompt
 
+    old = work / "ai-top/variant-a/floor-1-0123456789ab.png"  # a top view made before they were dropped
+    old.parent.mkdir(parents=True)
+    old.write_bytes(FIRST)
+    record_of_old = old.with_name(f"{old.stem}.check.json")
+    record_of_old.write_text(json.dumps({"model": ai.CHECK_MODEL, "differences": []}))
     assert portfolio(tmp_path) == 0
-    assert "20 AI images" in capsys.readouterr().out
+    assert "12 AI images" in capsys.readouterr().out and old.exists() and record_of_old.exists()
     doc = pymupdf.open(path)
-    assert len(doc) == 1 + 2 * (1 + 1 + 3 + 1) + 20
+    assert len(doc) == 1 + 2 * (1 + 1 + 3 + 1) + 12
     titles = page_titles(path)
     shown = [page for page, title in zip(doc, titles) if any(kind in title for kind in AI_PAGES)]
-    assert len(shown) == 20
+    assert len(shown) == 12
     for page in shown:
         assert "Illustrative" in page.get_text() and len(page.get_image_info()) == 1
     for variant in layouts(tmp_path)["variants"]:
@@ -908,13 +911,11 @@ def test_ai_requests_every_image_only_with_one_yes(step, images, tmp_path, capsy
             for title in titles
             if title.startswith(f"{variant['name']}:")
         ]
-        assert mine[:3] == ["furnished plan, Floor 1", "AI top view, Floor 1", "cutaway, Floor 1"]
+        assert mine[:2] == ["furnished plan, Floor 1", "cutaway, Floor 1"]
+        assert not any("top view" in title for title in mine)
         for room in variant["floors"][0]["rooms"]:
             k = mine.index(f"room sheet, {room['name']}")
-            assert mine[k + 1 : k + 3] == [
-                f"AI top view, {room['name']}, Floor 1",
-                f"AI 3D view, {room['name']}, Floor 1",
-            ]
+            assert mine[k + 1] == f"AI 3D view, {room['name']}, Floor 1"
         assert sum(title.startswith("mood image") for title in mine) == 3
 
 
@@ -925,15 +926,15 @@ def test_ai_requests_only_the_images_not_made_yet(images, tmp_path, capsys):
     capsys.readouterr()
     assert run_ai(tmp_path) == 3
     err = capsys.readouterr().err
-    assert "1 AI image to make: 1 mood" in err and "USD 0.07 each" in err and "19 already made" in err
+    assert "1 AI image to make: 1 mood" in err and "USD 0.07 each" in err and "11 already made" in err
     assert run_ai(tmp_path, "--yes") == 0
-    assert len(images.requests) == 21
+    assert len(images.requests) == 13
     assert run_ai(tmp_path) == 0
-    assert "all 20 AI images already made" in capsys.readouterr().out
+    assert "all 12 AI images already made" in capsys.readouterr().out
 
 
 def test_ai_requests_again_only_the_images_of_a_changed_room(images, tmp_path, capsys):
-    """A room whose pieces change gets new images of it and of its floor; every other image is kept."""
+    """A room whose pieces change gets new images of it; every other image is kept."""
     furnished(tmp_path)
     assert run_ai(tmp_path, "--yes") == 0
     path = tmp_path / ".projects/civil/flat/work/layouts.json"
@@ -943,7 +944,7 @@ def test_ai_requests_again_only_the_images_of_a_changed_room(images, tmp_path, c
     path.write_text(json.dumps(changed))
     capsys.readouterr()
     assert run_ai(tmp_path) == 3
-    assert "4 AI images to make: 1 mood, 1 room top view, 1 floor top view, 1 3D repaint" in capsys.readouterr().err
+    assert "2 AI images to make: 1 mood, 1 3D repaint; 10 already made" in capsys.readouterr().err
 
 
 def test_ai_fails_clearly_without_the_gemini_key_before_any_paid_call(images, checks, tmp_path, monkeypatch, capsys):
@@ -968,19 +969,19 @@ def test_ai_keeps_one_image_per_floors_room_when_floors_share_room_names(images,
     assert furnish(tmp_path, "--variants", "2") == 0
     capsys.readouterr()
     assert run_ai(tmp_path, "--yes") == 0
-    assert "wrote 40 AI images" in capsys.readouterr().out
-    assert len(images.requests) == 40
+    assert "wrote 24 AI images" in capsys.readouterr().out
+    assert len(images.requests) == 24
     assert len(list((tmp_path / ".projects/civil/flat/work/mood").glob("*/*.png"))) == 12
-    assert run_ai(tmp_path) == 0 and len(images.requests) == 40
+    assert run_ai(tmp_path) == 0 and len(images.requests) == 24
     assert portfolio(tmp_path) == 0
-    assert "40 AI images" in capsys.readouterr().out
+    assert "24 AI images" in capsys.readouterr().out
     titles = [t for t in page_titles(tmp_path / ".projects/civil/flat/portfolio.pdf") if any(k in t for k in AI_PAGES)]
-    assert len(titles) == len(set(titles)) == 40
+    assert len(titles) == len(set(titles)) == 24
 
 
 def test_ai_keeps_the_mood_images_made_before_the_other_kinds(images, checks, tmp_path, capsys):
-    """Mood images paid for before the AI top views and repaints existed keep their files and are not paid again;
-    they are checked once, like every other image."""
+    """Mood images paid for before the AI repaints existed keep their files and are not paid again; they are
+    checked once, like every other image."""
     furnished(tmp_path)
     plan_json = json.loads((tmp_path / ".projects/civil/flat/work/plan.json").read_text())
     for variant in layouts(tmp_path)["variants"]:
@@ -996,16 +997,16 @@ def test_ai_keeps_the_mood_images_made_before_the_other_kinds(images, checks, tm
     capsys.readouterr()
     assert run_ai(tmp_path) == 3
     err = capsys.readouterr().err
-    assert "14 AI images to make: 6 room top view, 2 floor top view, 6 3D repaint; 6 already made" in err
-    assert "6 of them not checked yet" in err and "20 checks" in err
+    assert "6 AI images to make: 6 3D repaint; 6 already made" in err
+    assert "6 of them not checked yet" in err and "12 checks" in err
     assert run_ai(tmp_path, "--yes") == 0
-    assert len(images.requests) == 14 and len(checks.calls) == 20
+    assert len(images.requests) == 6 and len(checks.calls) == 12
     assert sum(candidate == png(0.9) for _, candidate, _ in checks.calls) == 6
 
 
 @pytest.mark.parametrize(
     "policy, requests, flagged",
-    [("pass", 20, False), ("retry", 40, False), ("fallback", 60, True)],
+    [("pass", 12, False), ("retry", 24, False), ("fallback", 36, True)],
 )
 def test_ai_verifies_each_image_and_falls_back(policy, requests, flagged, images, checks, tmp_path, capsys):
     """Every AI image is checked against its exact source: one that passes is kept; one that differs is requested
@@ -1018,21 +1019,21 @@ def test_ai_verifies_each_image_and_falls_back(policy, requests, flagged, images
     out = capsys.readouterr().out
     assert len(images.requests) == requests and len(checks.calls) == requests
     retries = [prompt for prompt, _ in images.requests if "differed from its source" in prompt]
-    assert len(retries) == requests - 20 and all(all(d in p for d in DIFFERENCES) for p in retries)
+    assert len(retries) == requests - 12 and all(all(d in p for d in DIFFERENCES) for p in retries)
     work = tmp_path / ".projects/civil/flat/work"
     sources = {png.read_bytes() for png in [*(work / "2d").glob("*.png"), *(work / "3d").glob("*.png")]}
     for source, candidate, expected in checks.calls:
         assert source is None or source in sources
         assert "width x depth" in expected
-    assert sum(source is None for source, _, _ in checks.calls) == requests * 6 // 20
-    kept = [image.read_bytes() for folder in ("mood", "ai-top", "ai-3d") for image in (work / folder).glob("*/*.png")]
-    assert len(kept) == 20
+    assert sum(source is None for source, _, _ in checks.calls) == requests // 2
+    kept = [image.read_bytes() for folder in ("mood", "ai-3d") for image in (work / folder).glob("*/*.png")]
+    assert len(kept) == 12
     if flagged:
-        assert all(image in sources for image in kept) and "20 flagged" in out
+        assert all(image in sources for image in kept) and "12 flagged" in out
     else:
         assert all(image == (RETRIED if policy == "retry" else FIRST) for image in kept) and "flagged" not in out
     records = list(work.glob("*/*/*.check.json"))
-    assert len(records) == 20
+    assert len(records) == 12
     assert all(json.loads(r.read_text())["differences"] == (DIFFERENCES if flagged else []) for r in records)
 
     assert run_ai(tmp_path, "--yes") == 0
@@ -1042,7 +1043,7 @@ def test_ai_verifies_each_image_and_falls_back(policy, requests, flagged, images
     shown = [
         page for page, title in zip(pymupdf.open(path), page_titles(path)) if any(kind in title for kind in AI_PAGES)
     ]
-    assert len(shown) == 20
+    assert len(shown) == 12
     for page in shown:
         words = " ".join(page.get_text().split())
         assert ("Flagged" in words and all(d in words for d in DIFFERENCES)) == flagged

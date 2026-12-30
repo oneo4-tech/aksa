@@ -9,10 +9,10 @@ exactly 1/N mm of paper at a standard scale 1:N, the largest that fits, stated o
 scale bar. A room sheet shows its room in 3D at the upper right, and a cutaway page the whole floor:
 the Blender renders of scripts/render3d.py, made from the same plan.json and layouts.json as the plans.
 The AI images made by scripts/ai.py, each on a page of its own captioned illustrative, never the
-measured layout: a floor's AI top view follows its plan, a room's AI top view and AI repaint of its 3D
-view follow its room sheet, and the mood images follow the variant's schedule. An image that failed its
-independent check shows its exact image instead, flagged with the differences below it (AC13).
-plan_renders() draws the to-scale plans the AI top views are redrawn from.
+measured layout: a room's AI repaint of its 3D view follows its room sheet, and the mood images follow the
+variant's schedule. An image that failed its independent check shows its exact image instead, flagged with
+the differences below it (AC13). plan_renders() draws the to-scale room plans a failed mood image falls
+back to.
 """
 
 import hashlib
@@ -403,14 +403,6 @@ def schedule_pages(variant: dict, project: str, first: int) -> list[Figure]:
 
 
 AI_PAGES = {  # kind: what the page is called, and its caption
-    "floor": (
-        "AI top view",
-        "an AI rendering of the furnished plan before it, not to scale; that plan is the measured truth.",
-    ),
-    "room": (
-        "AI top view",
-        "an AI rendering of the room sheet's plan, not to scale; the room sheet is the measured truth.",
-    ),
     "repaint": (
         "AI 3D view",
         "an AI repaint of the room sheet's Blender 3D view; the room sheet is the measured truth.",
@@ -440,7 +432,7 @@ def flag_lines(differences: list[str]) -> list[str]:
 def ai_page(
     variant: dict,
     number: int,
-    room: str | None,
+    room: str,
     kind: str,
     image: Path,
     project: str,
@@ -448,9 +440,8 @@ def ai_page(
     differences: list[str] | None = None,
 ):
     name, caption = AI_PAGES[kind]
-    where = f"{room}, {floor_name(number)}" if room else floor_name(number)
     fig = page(
-        f"{variant['name']}: {variant['style']['name']}, {name}, {where}",
+        f"{variant['name']}: {variant['style']['name']}, {name}, {room}, {floor_name(number)}",
         f"Illustrative: {caption}",
         project,
         page_number,
@@ -463,7 +454,7 @@ def ai_page(
     return fig
 
 
-TOP_VIEW_INCHES, TOP_VIEW_DPI, TOP_VIEW_MARGIN = 10, 150, 450  # the plan render's longer side, and mm round it
+PLAN_INCHES, PLAN_DPI, PLAN_MARGIN = 10, 150, 450  # the plan render's longer side, and mm round it
 
 
 def plan_render(floor: dict, view, furnished: set[str], items: list[dict], colours: dict, folder: Path) -> Path:
@@ -475,7 +466,7 @@ def plan_render(floor: dict, view, furnished: set[str], items: list[dict], colou
         return png
     width, depth = size(view)
     long = max(width, depth)
-    fig = Figure(figsize=(TOP_VIEW_INCHES * width / long, TOP_VIEW_INCHES * depth / long))
+    fig = Figure(figsize=(PLAN_INCHES * width / long, PLAN_INCHES * depth / long))
     ax = fig.add_axes((0, 0, 1, 1))
     draw_floor(ax, floor, furnished, colours)
     draw_items(ax, items, colours, "{name}", 7)
@@ -483,26 +474,22 @@ def plan_render(floor: dict, view, furnished: set[str], items: list[dict], colou
     ax.set_ylim(view[1], view[3])
     ax.set_axis_off()
     folder.mkdir(parents=True, exist_ok=True)
-    fig.savefig(png, dpi=TOP_VIEW_DPI, facecolor="white", metadata={"Software": None})
+    fig.savefig(png, dpi=PLAN_DPI, facecolor="white", metadata={"Software": None})
     return png
 
 
-def plan_renders(plan: dict, layouts: dict, folder: Path) -> dict[tuple[str, int, str | None], Path]:
-    """The plan render of each furnished floor and room of each variant, by variant name, floor number from 1,
-    and room name, or None for the floor: the exact source each AI top view is redrawn from."""
+def plan_renders(plan: dict, layouts: dict, folder: Path) -> dict[tuple[str, int, str], Path]:
+    """The plan render of each furnished room of each variant, by variant name, floor number from 1, and room
+    name: the exact image a mood image that fails its check falls back to."""
     found = {}
     for variant in layouts["variants"]:
         colours = variant["style"]["colours"]
         for number, (floor, furnished) in enumerate(zip(plan["floors"], variant["floors"]), 1):
-            rooms = {room["name"]: room for room in furnished["rooms"]}
-            items = [item for room in furnished["rooms"] for item in room["items"]]
-            view = grow(bounds(floor), TOP_VIEW_MARGIN)
-            found[(variant["name"], number, None)] = plan_render(floor, view, set(rooms), items, colours, folder)
-            for name, room in rooms.items():
-                outline = next(r["outline"] for r in floor["rooms"] if r["name"] == name)
-                view = grow(outline, TOP_VIEW_MARGIN)
-                found[(variant["name"], number, name)] = plan_render(
-                    floor, view, {name}, room["items"], colours, folder
+            for room in furnished["rooms"]:
+                outline = next(r["outline"] for r in floor["rooms"] if r["name"] == room["name"])
+                view = grow(outline, PLAN_MARGIN)
+                found[(variant["name"], number, room["name"])] = plan_render(
+                    floor, view, {room["name"]}, room["items"], colours, folder
                 )
     return found
 
@@ -518,12 +505,12 @@ def write(
 ) -> int:
     """Write the portfolio to path and return its page count. views: the 3D view files of render3d.views, by
     variant name, floor number from 1, and room name, or None for the floor's cutaway; images: the AI image
-    files of ai.current, by kind, variant name, floor number from 1, and room name, or None for a floor;
+    files of ai.current, by kind, variant name, floor number from 1, and room name;
     flags: the differences of each of them that failed its check (ai.flags), keyed the same."""
     images, flags = images or {}, flags or {}
     figures = [cover(plan, layouts["variants"], project)]
 
-    def add_ai(variant: dict, number: int, room: str | None, kind: str) -> None:
+    def add_ai(variant: dict, number: int, room: str, kind: str) -> None:
         key = (kind, variant["name"], number, room)
         if image := images.get(key):
             page_number = len(figures) + 1
@@ -533,14 +520,12 @@ def write(
         pairs = list(zip(plan["floors"], variant["floors"]))
         for number, (floor, furnished) in enumerate(pairs, 1):
             figures.append(plan_page(floor, number, variant, furnished["rooms"], project, len(figures) + 1))
-            add_ai(variant, number, None, "floor")
             image = views[(variant["name"], number, None)]
             figures.append(cutaway(variant, number, image, project, len(figures) + 1))
         for number, (floor, furnished) in enumerate(pairs, 1):
             for room in furnished["rooms"]:
                 image = views[(variant["name"], number, room["name"])]
                 figures.append(room_sheet(floor, number, variant, room, image, project, len(figures) + 1))
-                add_ai(variant, number, room["name"], "room")
                 add_ai(variant, number, room["name"], "repaint")
         figures += schedule_pages(variant, project, len(figures) + 1)
         for number, (_, furnished) in enumerate(pairs, 1):
